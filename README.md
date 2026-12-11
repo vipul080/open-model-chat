@@ -9,6 +9,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **File tools:** list, read, create folder, write, edit, rename/move, each shown as a card you can expand
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
 - **⚡ Turbo mode:** one click to let commands run without asking
+- **Share with a friend:** password-protected guest mode with commands turned off, ready to put behind a tunnel
 - **Sandboxed file tools:** they only touch one workspace folder, and there is **no delete tool**
 - **Thinking control** (Default / Fast / Balanced / Deep) for reasoning models that support it
 - **Light and dark mode**, with chat history saved in your browser
@@ -52,6 +53,8 @@ By default it connects to Ollama at `http://127.0.0.1:11434/v1`, and the model c
 | `--api-key` | `OMC_API_KEY` | none | Sent as a Bearer token, if your server needs one |
 | `--workspace` | `OMC_WORKSPACE` | `~/OpenModelChat-Workspace` | The only folder the model may read or change |
 | `--port` | `OMC_PORT` | `8765` | UI port (always bound to `127.0.0.1`) |
+| `--password` | `OMC_PASSWORD` | none | Require this password (HTTP Basic auth, any username). For sharing through a tunnel |
+| `--no-commands` | `OMC_NO_COMMANDS=1` | off | Turn off the command tools; the model can only work with files |
 
 ## Backends
 
@@ -79,6 +82,24 @@ Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral a
 
 Still: point `--workspace` at a folder you're comfortable letting a model write to, and keep backups of anything important.
 
+## Sharing with someone else
+
+Run a second, locked-down copy of the app with its own folder, a password and no command tools, then put a tunnel in front of it. The guest gets the same model; they can't run anything on your machine or reach files outside their folder.
+
+```sh
+python3 app.py --port 8766 --workspace ~/Guest-Workspace --no-commands --password 'a-long-random-password'
+cloudflared tunnel --url http://127.0.0.1:8766    # prints an https://….trycloudflare.com link
+```
+
+Send them the link and the password (any username works). In password mode:
+
+- Every request must log in; wrong passwords are slowed down.
+- Requests from other websites are refused (the `Origin` must match the address they opened).
+- Your workspace path and backend address are not shown to the guest.
+- The app still listens only on `127.0.0.1`; only the tunnel can reach it. Stop the tunnel to stop sharing.
+
+A quick tunnel's address changes every time it starts. [Tailscale](https://tailscale.com) is an alternative if you both use it.
+
 ## Development
 
 ```sh
@@ -87,7 +108,7 @@ cd web && npm install && npm run dev                  # UI with hot reload on :5
 ```
 
 ```
-app.py          backend: tool loop, file and command tools, approvals, streaming proxy, serves web/dist
+app.py          backend: tool loop, file and command tools, approvals, guest/password mode, streaming proxy, serves web/dist
 run.sh          builds the UI on first run, then starts app.py
 web/src/App.jsx the React UI
 ```

@@ -48,15 +48,17 @@ export default function App() {
   const [effort, setEffort] = useState(prefs0.effort || "default");
   const [model, setModel] = useState(prefs0.model || "");
   const [tools, setTools] = useState(prefs0.tools ?? true);
-  const [autoRun, setAutoRun] = useState(prefs0.autoRun ?? false);
+  const [autoRunPref, setAutoRun] = useState(prefs0.autoRun ?? false);
   const [info, setInfo] = useState({ workspace: "", models: [], model_ready: null });
+  const commands = info.commands !== false;
+  const autoRun = commands && autoRunPref;
   const [elapsed, setElapsed] = useState(0);
   const abortRef = useRef(null);
   const endRef = useRef(null);
   const taRef = useRef(null);
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify(msgs)); } catch {} }, [msgs]);
-  useEffect(() => { try { localStorage.setItem(PREFS, JSON.stringify({ effort, model, tools, autoRun })); } catch {} }, [effort, model, tools, autoRun]);
+  useEffect(() => { try { localStorage.setItem(PREFS, JSON.stringify({ effort, model, tools, autoRun: autoRunPref })); } catch {} }, [effort, model, tools, autoRunPref]);
   useEffect(() => {
     if (info.models?.length && !info.models.includes(model)) setModel(info.default_model || info.models[0]);
   }, [info]);
@@ -137,13 +139,13 @@ export default function App() {
   return (
     <div className="flex h-full flex-col text-zinc-900 dark:text-zinc-100">
       <Header info={info} effort={effort} setEffort={setEffort} busy={busy}
-        model={model} setModel={setModel} tools={tools} setTools={setTools} autoRun={autoRun} setAutoRun={setAutoRun}
+        model={model} setModel={setModel} tools={tools} setTools={setTools} autoRun={autoRun} setAutoRun={setAutoRun} commands={commands}
         onNew={() => { if (!busy) setMsgs([]); }} />
 
       <main className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-4 py-8">
           {empty ? (
-            <Empty onPick={(s) => send(s)} workspace={info.workspace} tools={tools} info={info} />
+            <Empty onPick={(s) => send(s)} workspace={info.workspace} tools={tools} info={info} commands={commands} />
           ) : (
             <div className="flex flex-col gap-5">
               {msgs.map((m, i) => <Message key={i} m={m} />)}
@@ -154,13 +156,13 @@ export default function App() {
         </div>
       </main>
 
-      <Composer taRef={taRef} input={input} setInput={setInput} busy={busy} model={model} tools={tools} autoRun={autoRun}
+      <Composer taRef={taRef} input={input} setInput={setInput} busy={busy} model={model} tools={tools} autoRun={autoRun} commands={commands}
         onSend={() => send(input)} onStop={() => abortRef.current?.abort()} />
     </div>
   );
 }
 
-function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, setTools, autoRun, setAutoRun }) {
+function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, setTools, autoRun, setAutoRun, commands }) {
   const status = info.model_ready === true ? ["Model ready", "bg-emerald-500"]
     : info.model_ready === false ? ["Model server not reachable", "bg-amber-500 animate-pulse"] : ["App offline", "bg-rose-500"];
   return (
@@ -186,7 +188,7 @@ function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, 
           <ChevronDown size={13} className="pointer-events-none absolute right-2 text-zinc-500" />
         </label>
         <div className="flex-1" />
-        {info.workspace && (
+        {info.workspace && !info.shared && (
           <div title="All file actions stay inside this folder"
             className="hidden max-w-xs items-center gap-1.5 truncate rounded-full border border-zinc-200 px-3 py-1 text-xs text-zinc-600 sm:flex dark:border-zinc-800 dark:text-zinc-400">
             <FolderOpen size={12} className="shrink-0" />
@@ -202,7 +204,7 @@ function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, 
                 : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"}`}>{l}</button>
           ))}
         </div>
-        {tools && (
+        {tools && commands && (
           <button onClick={() => setAutoRun(!autoRun)} disabled={busy}
             title={autoRun ? "Turbo is on: commands run without asking. Click to ask before each command again." : "Turbo mode: run commands without asking for permission each time."}
             className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${autoRun
@@ -226,7 +228,7 @@ function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, 
   );
 }
 
-function Empty({ onPick, workspace, tools, info }) {
+function Empty({ onPick, workspace, tools, info, commands }) {
   return (
     <div className="flex flex-col items-center pt-[12vh] text-center">
       <div className="mb-5 grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-500/25">
@@ -235,8 +237,8 @@ function Empty({ onPick, workspace, tools, info }) {
       <h1 className="text-2xl font-semibold tracking-tight">What can I help with?</h1>
       <p className="mt-2 max-w-md text-sm text-zinc-500">
         Running on your own computer.{" "}
-        {tools ? <>Ask me to create or edit files, or run commands like npm install, inside{" "}
-          <span className="font-mono text-zinc-700 dark:text-zinc-300">{(workspace || "the workspace").replace(/^\/Users\/[^/]+/, "~")}</span>.</>
+        {tools ? <>Ask me to create or edit files{commands ? ", or run commands like npm install," : ""} inside{" "}
+          <span className="font-mono text-zinc-700 dark:text-zinc-300">{info.shared ? "your shared folder" : (workspace || "the workspace").replace(/^\/Users\/[^/]+/, "~")}</span>.</>
           : "Tools are off."}
         {info.model_ready === false && (
           <span className="mt-3 block rounded-lg bg-amber-50 px-3 py-2 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
@@ -398,7 +400,7 @@ function ToolCard({ m }) {
   );
 }
 
-function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun }) {
+function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun, commands }) {
   useEffect(() => {
     const t = taRef.current; if (!t) return;
     t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px";
@@ -425,7 +427,7 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, 
           )}
         </div>
         <p className="mt-2 text-center text-[11px] text-zinc-400">
-          {tools ? (autoRun ? "Turbo on · runs commands without asking · edits files in the workspace" : "Runs locally · edits files in the workspace · asks before running commands") : "Runs locally · tools off"}
+          {tools && !commands ? "Edits files in your shared folder · can't run commands" : tools ? (autoRun ? "Turbo on · runs commands without asking · edits files in the workspace" : "Runs locally · edits files in the workspace · asks before running commands") : "Runs locally · tools off"}
         </p>
       </div>
     </div>

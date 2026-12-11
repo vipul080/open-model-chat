@@ -10,6 +10,8 @@ Python 3.9+ standard library only.
 """
 import argparse
 import atexit
+import base64
+import hmac
 import json
 import os
 import shutil
@@ -44,6 +46,8 @@ CFG = {
     "model": "",
     "workspace": Path.home() / "OpenModelChat-Workspace",
     "port": 8765,
+    "password": "",      # when set: HTTP Basic auth required, any host allowed (for sharing over a tunnel)
+    "commands": True,    # False: no run_command / command_output / stop_command tools
 }
 
 TOOLS = [
@@ -112,7 +116,23 @@ TOOLS = [
 ]
 
 
+def active_tools():
+    return [t for t in TOOLS if CFG["commands"] or t["function"]["name"] not in
+            ("run_command", "command_output", "stop_command")]
+
+
 def system_prompt() -> str:
+    if not CFG["commands"]:
+        return f"""You are a helpful assistant.
+You can work with files and folders using your tools, but ONLY when the user asks you to.
+All paths are relative to the workspace folder. You cannot run commands or programs; if asked, say so
+and give the user the command to run themselves.
+Rules:
+- Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
+- Before editing an existing file, read it first.
+- write_file content must be the file's full text as a string (for JSON files, the JSON text).
+- You cannot delete files or folders. If asked, say so.
+- After using tools, briefly tell the user what you did."""
     return f"""You are a helpful assistant running locally on the user's computer.
 You can work with files and folders, and run shell commands, using your tools, but ONLY when the user asks you to.
 All paths are relative to the workspace folder: {CFG['workspace']}
@@ -145,7 +165,8 @@ def safe_path(rel) -> Path:
     p = Path(rel.strip()).expanduser()
     full = (p if p.is_absolute() else ws / p).resolve()
     if full != ws and ws not in full.parents:
-        raise ToolError(f"'{rel}' is outside the workspace folder; only {ws} is allowed")
+        where = "the shared folder" if CFG["password"] else str(ws)
+        raise ToolError(f"'{rel}' is outside the workspace folder; only {where} is allowed")
     return full
 
 
@@ -214,6 +235,8 @@ def run_tool(name: str, args: dict) -> str:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
         return f"moved {show(src)} -> {show(dst)}"
+    if name in ("run_command", "command_output", "stop_command") and not CFG["commands"]:
+        raise ToolError("commands are turned off on this server")
     if name == "run_command":
         return run_command(args)
     if name == "command_output":
@@ -326,7 +349,7 @@ def call_model(model, messages, effort, use_tools, on_event):
     """Stream one model turn. Calls on_event('content'|'reasoning', text). Returns (message, reasoning, usage)."""
     body = {"model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
     if use_tools:
-        body["tools"] = TOOLS
+        body["tools"] = active_tools()
     if effort and effort != "default":
         body["reasoning_effort"] = effort
     resp, waited = None, 0.0
@@ -410,12 +433,34 @@ class Handler(BaseHTTPRequestHandler):
 
     def _local_only(self) -> bool:
         # Block DNS-rebinding and cross-site requests: only this machine's own pages may call the API.
+        # With a password set (sharing over a tunnel), any host is allowed but every request must log in.
         port = CFG["port"]
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        raw_host = self.headers.get("Host") or ""
+        origin = self.headers.get("Origin")
+        if CFG["password"]:
+            auth = self.headers.get("Authorization") or ""
+            ok = False
+            if auth.startswith("Basic "):
+                try:
+                    _, _, pw = base64.b64decode(auth[6:]).decode("utf-8", "replace").partition(":")
+                    ok = hmac.compare_digest(pw.encode(), CFG["password"].encode())
+                except Exception:
+                    ok = False
+            if not ok:
+                time.sleep(0.5)  # slow down password guessing
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="Open Model Chat", charset="UTF-8"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return False
+            if origin and origin not in (f"https://{raw_host}", f"http://{raw_host}"):
+                self._send(403, "text/plain", b"forbidden origin")
+                return False
+            return True
+        host = raw_host.rsplit(":", 1)[0]
         if host not in ("127.0.0.1", "localhost"):
             self._send(403, "text/plain", b"forbidden")
             return False
-        origin = self.headers.get("Origin")
         allowed = {f"http://127.0.0.1:{port}", f"http://localhost:{port}", "http://127.0.0.1:5173", "http://localhost:5173"}
         if origin and origin not in allowed:
             self._send(403, "text/plain", b"forbidden origin")
@@ -445,9 +490,11 @@ class Handler(BaseHTTPRequestHandler):
                 models, ready, error = list_models(), True, ""
             except Exception as e:
                 models, ready, error = [], False, str(e)
-            return self._json({"workspace": str(CFG["workspace"]), "backend": CFG["base_url"],
+            return self._json({"workspace": "" if CFG["password"] else str(CFG["workspace"]),
+                               "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
-                               "model_ready": ready, "error": error})
+                               "model_ready": ready, "error": error, "commands": CFG["commands"],
+                               "shared": bool(CFG["password"])})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
         if DIST not in f.parents or not f.is_file():
@@ -514,7 +561,8 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         raw = fn.get("arguments") or "{}"
                         args = json.loads(raw) if isinstance(raw, str) else raw
-                        if name in COMMAND_TOOLS and not auto_run and not self._approved(emit, name, args):
+                        if name in COMMAND_TOOLS and not (auto_run and CFG["commands"]) and CFG["commands"] \
+                                and not self._approved(emit, name, args):
                             raise ToolError("the user declined to run this command")
                         result, ok = run_tool(name, args), True
                     except ToolError as e:
@@ -530,7 +578,8 @@ class Handler(BaseHTTPRequestHandler):
         except ClientGone:
             return  # browser closed or Stop pressed; closing the model stream stops generation
         except Exception as e:
-            text = (f"Model server not reachable at {CFG['base_url']} ({e}). Is it running?"
+            text = (("Model server not reachable." if CFG["password"] else
+                     f"Model server not reachable at {CFG['base_url']} ({e}). Is it running?")
                     if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError)
                     else f"{type(e).__name__}: {e}")
             try:
@@ -550,14 +599,19 @@ def main():
     ap.add_argument("--api-key", default=env("OMC_API_KEY", ""), help="API key for the backend, if it needs one")
     ap.add_argument("--workspace", default=env("OMC_WORKSPACE", str(CFG["workspace"])), help="the only folder the model may read or change")
     ap.add_argument("--port", type=int, default=int(env("OMC_PORT", CFG["port"])), help="port for this UI (always bound to 127.0.0.1)")
+    ap.add_argument("--password", default=env("OMC_PASSWORD", ""),
+                    help="require this password (HTTP Basic auth, any username). Use when sharing through a tunnel.")
+    ap.add_argument("--no-commands", action="store_true", default=env("OMC_NO_COMMANDS", "") == "1",
+                    help="turn off the run_command tools (file tools only)")
     a = ap.parse_args()
 
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
-               workspace=Path(a.workspace).expanduser().resolve())
+               workspace=Path(a.workspace).expanduser().resolve(), password=a.password, commands=not a.no_commands)
     CFG["workspace"].mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}", flush=True)
+    print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}"
+          f"\n  commands:  {'on' if CFG['commands'] else 'off'}\n  password:  {'required' if CFG['password'] else 'none (local only)'}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
