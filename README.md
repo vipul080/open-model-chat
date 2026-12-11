@@ -10,6 +10,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **File tools:** list, read, create folder, write, edit, rename/move, each shown as a card you can expand
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
 - **⚡ Turbo mode:** one click to let commands run without asking
+- **Full-access mode (opt-in):** `--full-access` lets the file tools work anywhere on your computer, for local use only
 - **Share with a friend:** password-protected guest mode with commands turned off, ready to put behind a tunnel
 - **Sandboxed file tools:** they only touch one workspace folder, and there is **no delete tool**
 - **Thinking control** (Default / Fast / Balanced / Deep) for reasoning models that support it
@@ -56,6 +57,7 @@ By default it connects to Ollama at `http://127.0.0.1:11434/v1`, and the model c
 | `--port` | `OMC_PORT` | `8765` | UI port (always bound to `127.0.0.1`) |
 | `--password` | `OMC_PASSWORD` | none | Require this password (HTTP Basic auth, any username). For sharing through a tunnel |
 | `--no-commands` | `OMC_NO_COMMANDS=1` | off | Turn off the command tools; the model can only work with files |
+| `--full-access` | `OMC_FULL_ACCESS=1` | off | File tools may read and write anywhere on this computer, not just the workspace. Refused together with `--password` |
 
 ## Backends
 
@@ -83,6 +85,10 @@ Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral a
 - The server binds to `127.0.0.1` only and rejects requests from other sites (checks on the `Host` and `Origin` headers), so web pages you visit can't drive it.
 
 Still: point `--workspace` at a folder you're comfortable letting a model write to, and keep backups of anything important.
+
+### Full-access mode
+
+`--full-access` removes the workspace limit from the file tools: the model can read, create, edit and move files anywhere your user account can (relative paths still start in the workspace). The UI shows a **Full Mac access** badge while it's on. There is still no delete tool, and the model is told not to delete anything or open private data (chat histories, browser data, keys) unless you ask. It can't be combined with `--password`, so a shared copy never gets access to the whole computer. Prefer leaving Turbo off in this mode so you see every command before it runs.
 
 ## Sharing with someone else
 

@@ -50,6 +50,7 @@ CFG = {
     "port": 8765,
     "password": "",      # when set: HTTP Basic auth required, any host allowed (for sharing over a tunnel)
     "commands": True,    # False: no run_command / command_output / stop_command tools
+    "full_access": False,  # True: file tools may use any path on this computer (local use only)
 }
 
 TOOLS = [
@@ -136,9 +137,14 @@ Rules:
 - You cannot delete files or folders. If asked, say so.
 - Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them.
 - After using tools, briefly tell the user what you did."""
+    if CFG["full_access"]:
+        where = (f"You have FULL ACCESS to this Mac: file tools accept any path. Relative paths start in the workspace "
+                 f"({CFG['workspace']}); use absolute paths or ~/... for anything else. Home folder: {Path.home()}")
+    else:
+        where = f"All paths are relative to the workspace folder: {CFG['workspace']}"
     return f"""You are a helpful assistant running locally on the user's computer.
 You can work with files and folders, and run shell commands, using your tools, but ONLY when the user asks you to.
-All paths are relative to the workspace folder: {CFG['workspace']}
+{where}
 Commands run on the user's Mac inside the workspace, after the user approves each one.
 Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
@@ -146,7 +152,8 @@ Rules:
 - write_file content must be the file's full text as a string (for JSON files, the JSON text).
 - To run an app: install dependencies with a normal command (e.g. npm install), then start servers or watchers
   with run_command background=true, check command_output, and tell the user the URL to open.
-- Never use commands to delete files or folders, or to change anything outside the workspace, unless the user explicitly asks.
+- Never use commands to delete files or folders unless the user explicitly asks{"." if CFG["full_access"] else ", and never change anything outside the workspace unless the user explicitly asks."}
+- Never open or read the user's chat histories, browser data, passwords, keys or other private files unless the user explicitly asks.
 - If the user declines a command, do not retry it; ask what they would like instead.
 - Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them.
 - After using tools, briefly tell the user what you did."""
@@ -168,6 +175,8 @@ def safe_path(rel) -> Path:
         raise ToolError("path is required")
     p = Path(rel.strip()).expanduser()
     full = (p if p.is_absolute() else ws / p).resolve()
+    if CFG["full_access"]:
+        return full
     if full != ws and ws not in full.parents:
         where = "the shared folder" if CFG["password"] else str(ws)
         raise ToolError(f"'{rel}' is outside the workspace folder; only {where} is allowed")
@@ -175,6 +184,8 @@ def safe_path(rel) -> Path:
 
 
 def show(p: Path) -> str:
+    if p != CFG["workspace"] and CFG["workspace"] not in p.parents:
+        return str(p).replace(str(Path.home()), "~", 1)
     r = p.relative_to(CFG["workspace"])
     return "." if str(r) == "." else str(r)
 
@@ -531,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "commands": CFG["commands"],
-                               "shared": bool(CFG["password"])})
+                               "shared": bool(CFG["password"]), "full_access": CFG["full_access"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
         if DIST not in f.parents or not f.is_file():
@@ -640,16 +651,23 @@ def main():
     ap.add_argument("--port", type=int, default=int(env("OMC_PORT", CFG["port"])), help="port for this UI (always bound to 127.0.0.1)")
     ap.add_argument("--password", default=env("OMC_PASSWORD", ""),
                     help="require this password (HTTP Basic auth, any username). Use when sharing through a tunnel.")
+    ap.add_argument("--full-access", action="store_true", default=env("OMC_FULL_ACCESS", "") == "1",
+                    help="let the file tools read and write anywhere on this computer, not just the workspace "
+                         "(local use only; refused together with --password)")
     ap.add_argument("--no-commands", action="store_true", default=env("OMC_NO_COMMANDS", "") == "1",
                     help="turn off the run_command tools (file tools only)")
     a = ap.parse_args()
 
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
-               workspace=Path(a.workspace).expanduser().resolve(), password=a.password, commands=not a.no_commands)
+               workspace=Path(a.workspace).expanduser().resolve(), password=a.password, commands=not a.no_commands,
+               full_access=a.full_access)
+    if CFG["full_access"] and CFG["password"]:
+        sys.exit("--full-access can't be combined with --password: never give a shared copy access to the whole computer.")
     CFG["workspace"].mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}"
+          f"\n  files:     {'FULL ACCESS to this computer' if CFG['full_access'] else 'workspace only'}"
           f"\n  commands:  {'on' if CFG['commands'] else 'off'}\n  password:  {'required' if CFG['password'] else 'none (local only)'}", flush=True)
     try:
         srv.serve_forever()

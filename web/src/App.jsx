@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 import {
   ArrowUp, Square, Plus, FolderOpen, FolderPlus, FilePlus2, FilePen, FileText,
   MoveRight, ListTree, ChevronRight, Check, X, Sparkles, Brain, Cpu, AlertTriangle, Wrench, ChevronDown,
-  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload,
+  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload, HardDrive,
 } from "lucide-react";
 
 const STORE = "omc-chat-v1";
@@ -221,7 +221,7 @@ export default function App() {
       </main>
 
       <Composer taRef={taRef} input={input} setInput={setInput} busy={busy} model={model} tools={tools} autoRun={autoRun} commands={commands}
-        files={files} onAddFiles={addFiles} onRemoveFile={(id) => setFiles((fs) => fs.filter((f) => f.id !== id))} uploading={uploading}
+        full={!!info.full_access} files={files} onAddFiles={addFiles} onRemoveFile={(id) => setFiles((fs) => fs.filter((f) => f.id !== id))} uploading={uploading}
         onSend={() => send(input)} onStop={() => abortRef.current?.abort()} />
     </div>
   );
@@ -253,7 +253,13 @@ function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, 
           <ChevronDown size={13} className="pointer-events-none absolute right-2 text-zinc-500" />
         </label>
         <div className="flex-1" />
-        {info.workspace && !info.shared && (
+        {info.full_access && (
+          <div title="File tools can read and write anywhere on this computer. Relative paths start in the workspace."
+            className="flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+            <HardDrive size={12} /> Full Mac access
+          </div>
+        )}
+        {info.workspace && !info.shared && !info.full_access && (
           <div title="All file actions stay inside this folder"
             className="hidden max-w-xs items-center gap-1.5 truncate rounded-full border border-zinc-200 px-3 py-1 text-xs text-zinc-600 sm:flex dark:border-zinc-800 dark:text-zinc-400">
             <FolderOpen size={12} className="shrink-0" />
@@ -302,7 +308,9 @@ function Empty({ onPick, workspace, tools, info, commands }) {
       <h1 className="text-2xl font-semibold tracking-tight">What can I help with?</h1>
       <p className="mt-2 max-w-md text-sm text-zinc-500">
         Running on your own computer.{" "}
-        {tools ? <>Ask me to create or edit files{commands ? ", or run commands like npm install," : ""} inside{" "}
+        {tools && info.full_access ? <>I have <b>full access to this Mac</b>: ask me to read, create or edit files anywhere{commands ? " and run commands" : ""}. New files go in{" "}
+          <span className="font-mono text-zinc-700 dark:text-zinc-300">{(workspace || "the workspace").replace(/^\/Users\/[^/]+/, "~")}</span> unless you say otherwise.</>
+          : tools ? <>Ask me to create or edit files{commands ? ", or run commands like npm install," : ""} inside{" "}
           <span className="font-mono text-zinc-700 dark:text-zinc-300">{info.shared ? "your shared folder" : (workspace || "the workspace").replace(/^\/Users\/[^/]+/, "~")}</span>.</>
           : "Tools are off."}
         {info.model_ready === false && (
@@ -477,7 +485,7 @@ function ToolCard({ m }) {
   );
 }
 
-function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun, commands, files, onAddFiles, onRemoveFile, uploading }) {
+function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun, commands, files, onAddFiles, onRemoveFile, uploading, full }) {
   const pickRef = useRef(null);
   const canSend = (input.trim() || files.some((f) => f.status === "done")) && !uploading;
   useEffect(() => {
@@ -529,7 +537,7 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, 
         </div>
         </div>
         <p className="mt-2 text-center text-[11px] text-zinc-400">
-          {tools && !commands ? "Edits files in your shared folder · can't run commands" : tools ? (autoRun ? "Turbo on · runs commands without asking · edits files in the workspace" : "Runs locally · edits files in the workspace · asks before running commands") : "Runs locally · tools off"}
+          {tools && full ? (autoRun ? "Full Mac access · Turbo on · runs commands without asking" : "Full Mac access · files anywhere · asks before running commands") : tools && !commands ? "Edits files in your shared folder · can't run commands" : tools ? (autoRun ? "Turbo on · runs commands without asking · edits files in the workspace" : "Runs locally · edits files in the workspace · asks before running commands") : "Runs locally · tools off"}
         </p>
       </div>
     </div>
