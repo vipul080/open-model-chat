@@ -12,6 +12,7 @@ import argparse
 import atexit
 import base64
 import hmac
+import re
 import itertools
 import json
 import os
@@ -91,6 +92,16 @@ TOOLS = [
             "content": {"type": "string", "description": "Text to add at the end."}},
             "required": ["path", "content"]}}},
     {"type": "function", "function": {
+        "name": "update_notes",
+        "description": "Save your working notes for this chat, replacing the previous notes. The app shows them back to you "
+                       "at every step, so they keep you on track even when earlier messages are shortened. Keep them short "
+                       "(under ~60 lines): the goal, a checklist plan ([x] done / [ ] to do), facts you have VERIFIED with tools "
+                       "(file paths, what files contain, command results, errors), decisions, and the next step. "
+                       "Never write guesses as facts. Notes are private scratch space, not a file in the workspace.",
+        "parameters": {"type": "object", "properties": {
+            "notes": {"type": "string", "description": "The complete new notes (Markdown)."}},
+            "required": ["notes"]}}},
+    {"type": "function", "function": {
         "name": "edit_file",
         "description": "Replace one exact piece of text in an existing file. old_text must appear exactly once.",
         "parameters": {"type": "object", "properties": {
@@ -144,6 +155,12 @@ and give the user the command to run themselves.
 Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
 - Before editing an existing file, read it first.
+- For any task with more than about 3 steps: first call update_notes with the goal and a checklist plan.
+  After each step that changes something or teaches you a fact, update the notes (tick items, record verified facts,
+  write the next step). Before your final answer, check the notes and make sure every item is really done.
+- Do not guess. Never claim a file, folder, function, package or command output exists or says something unless
+  you have seen it with a tool in this chat. If you are not sure, check with a tool or say you are not sure.
+- Never invent results: if you did not run or read something, say so.
 - write_file content must be the file's full text as a string (for JSON files, the JSON text).
 - For files longer than about 150 lines, write them in parts: write_file with the first part, then append_file for the rest.
 - You cannot delete files or folders. If asked, say so.
@@ -161,8 +178,15 @@ Commands run on the user's Mac inside the workspace, after the user approves eac
 Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
 - Before editing an existing file, read it first.
+- For any task with more than about 3 steps: first call update_notes with the goal and a checklist plan.
+  After each step that changes something or teaches you a fact, update the notes (tick items, record verified facts,
+  write the next step). Before your final answer, check the notes and make sure every item is really done.
+- Do not guess. Never claim a file, folder, function, package or command output exists or says something unless
+  you have seen it with a tool in this chat. If you are not sure, check with a tool or say you are not sure.
+- Never invent results: if you did not run or read something, say so.
 - write_file content must be the file's full text as a string (for JSON files, the JSON text).
 - For files longer than about 150 lines, write them in parts: write_file with the first part, then append_file for the rest.
+- After writing or changing code, run it or its tests when you can, and fix what fails, instead of assuming it works.
 - To run an app: install dependencies with a normal command (e.g. npm install), then start servers or watchers
   with run_command background=true, check command_output, and tell the user the URL to open.
 - Never use commands to delete files or folders unless the user explicitly asks{"." if CFG["full_access"] else ", and never change anything outside the workspace unless the user explicitly asks."}
@@ -372,6 +396,83 @@ def compact_history(history: list) -> list:
     return out
 
 
+# Messages the user sends while a reply is still running ("steering"), by run id.
+RUNS = {}
+RUNS_LOCK = threading.Lock()
+STEER_MAX = 200_000
+
+
+def steer(run_id: str, item: dict) -> bool:
+    with RUNS_LOCK:
+        if run_id in RUNS:
+            RUNS[run_id].append(item)
+            return True
+    return False
+
+
+def has_steered(run_id: str) -> bool:
+    with RUNS_LOCK:
+        return bool(RUNS.get(run_id))
+
+
+def take_steered(run_id: str, close: bool = False) -> list:
+    """Pop the waiting messages. With close=True and nothing waiting, the run stops accepting new ones."""
+    with RUNS_LOCK:
+        items = RUNS.get(run_id)
+        if items is None:
+            return []
+        RUNS[run_id] = []
+        if close and not items:
+            RUNS.pop(run_id, None)
+        return items
+
+
+NOTES_DIR = ".chat-notes"
+NOTES_MAX = 12_000
+
+
+def notes_path(chat_id: str):
+    if not chat_id or not re.fullmatch(r"[A-Za-z0-9-]{8,64}", chat_id):
+        return None
+    return Path(CFG["workspace"]) / NOTES_DIR / f"{chat_id}.md"
+
+
+def read_notes(chat_id: str) -> str:
+    p = notes_path(chat_id)
+    try:
+        return p.read_text("utf-8") if p and p.is_file() else ""
+    except OSError:
+        return ""
+
+
+def save_notes(chat_id: str, text) -> str:
+    p = notes_path(chat_id)
+    if not p:
+        raise ToolError("notes are not available in this chat (no chat id)")
+    text = str(text or "").strip()
+    if len(text) > NOTES_MAX:
+        raise ToolError(f"notes are too long ({len(text):,} characters, max {NOTES_MAX:,}); keep only what matters")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text + "\n", "utf-8")
+    return f"notes saved ({len(text.splitlines())} lines)"
+
+
+def with_notes(messages: list, chat_id: str, steps: int = 0) -> list:
+    """Messages to send: the chat plus, at the end, a reminder holding this chat's notes (never stored).
+    With no notes yet, after a couple of tool steps it asks the model to start them."""
+    notes = read_notes(chat_id).strip()
+    if not notes:
+        if steps >= 2 and notes_path(chat_id):
+            return messages + [{"role": "user", "content":
+                "[Automatic reminder from the app, not a message from the user.] This is a multi-step task and you have "
+                "no notes yet. Call update_notes now with: the goal, a checklist plan ([x] done / [ ] to do), the facts you "
+                "have verified with tools so far, and the next step. Then continue the task."}]
+        return messages
+    return messages + [{"role": "user", "content":
+        "[Automatic reminder from the app, not a message from the user. Your saved notes for this chat:]\n"
+        + notes + "\n[End of notes. Continue the task; update the notes with update_notes when something changes.]"}]
+
+
 def read_log(path: Path) -> str:
     try:
         return path.read_bytes()[-200_000:].decode("utf-8", "replace")
@@ -458,8 +559,13 @@ def list_models():
     return [m.get("id") for m in data.get("data", []) if m.get("id")]
 
 
-def call_model(model, messages, effort, use_tools, on_event):
-    """Stream one model turn. Calls on_event('content'|'reasoning', text). Returns (message, reasoning, usage)."""
+class Interrupted(Exception):
+    """The user sent a message while the model was generating; this step is dropped and redone with it."""
+
+
+def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
+    """Stream one model turn. Calls on_event('content'|'reasoning', text). Returns (message, reasoning, usage).
+    If should_stop() becomes true mid-stream, closes the stream (which stops generation) and raises Interrupted."""
     body = {"model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
     if use_tools:
         body["tools"] = active_tools()
@@ -485,6 +591,8 @@ def call_model(model, messages, effort, use_tools, on_event):
     content, reasoning, calls, usage = [], [], {}, None
     with resp as r:
         for raw in r:
+            if should_stop and should_stop():
+                raise Interrupted()
             line = raw.decode("utf-8", "replace").strip()
             if not line.startswith("data:"):
                 continue
@@ -651,6 +759,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._local_only():
             return
+        if self.path.split("?")[0] == "/api/notes":
+            from urllib.parse import parse_qs, urlsplit
+            cid = (parse_qs(urlsplit(self.path).query).get("chat") or [""])[0]
+            return self._json({"notes": read_notes(cid)})
         if self.path == "/api/info":
             try:
                 models, ready, error = list_models(), True, ""
@@ -677,6 +789,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?")[0] == "/api/upload":
             return self._upload()
+        if self.path == "/api/steer":
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                content = str(req["content"])
+                item = {"id": str(req.get("id") or uuid.uuid4().hex)[:64], "content": content}
+                if not content.strip() or len(content) > STEER_MAX:
+                    raise ValueError
+            except Exception:
+                return self._json({"queued": False, "error": "bad message"}, 400)
+            return self._json({"queued": steer(str(req.get("run_id") or ""), item)})
         if self.path == "/api/approve":
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -695,6 +817,8 @@ class Handler(BaseHTTPRequestHandler):
             effort = req.get("effort") or "default"
             use_tools = req.get("tools", True)
             auto_run = bool(req.get("auto_run", False))
+            chat_id = str(req.get("chat_id") or "")
+            run_id = str(req.get("run_id") or "")
         except Exception:
             return self._send(400, "text/plain", b"bad request")
 
@@ -711,15 +835,32 @@ class Handler(BaseHTTPRequestHandler):
                 raise ClientGone()
 
         messages = [{"role": "system", "content": system_prompt()}] + compact_history(history)
+        if run_id:
+            with RUNS_LOCK:
+                RUNS[run_id] = []
+
+        def inject(items):
+            for it in items:
+                umsg = {"role": "user", "content": "[The user sent this while you were working. Take it into account, "
+                        "then carry on or change course as they ask:]\n" + it["content"]}
+                messages.append(umsg)
+                emit("injected", id=it["id"], message=umsg)
         try:
             if not model:
                 models = list_models()
                 model = models[0] if models else ""
             retried = warned_full = False
+            tool_steps = 0
             for _ in (range(CFG["max_steps"]) if CFG["max_steps"] > 0 else itertools.count()):
+                inject(take_steered(run_id))
                 emit("step")
                 try:
-                    asst, reasoning, usage = call_model(model, messages, effort, use_tools, lambda k, t: emit(k, text=t))
+                    asst, reasoning, usage = call_model(model, with_notes(messages, chat_id, tool_steps) if use_tools else messages,
+                                                       effort, use_tools, lambda k, t: emit(k, text=t),
+                                                       should_stop=(lambda: has_steered(run_id)) if run_id else None)
+                except Interrupted:
+                    emit("interrupted")  # drop the half-finished step; the loop injects the new message and retries
+                    continue
                 except BadToolCall:
                     n_ctx = context_size()
                     used = sum(len(json.dumps(m)) for m in messages) // 3  # rough token estimate
@@ -743,7 +884,12 @@ class Handler(BaseHTTPRequestHandler):
                 messages.append(asst)
                 emit("message", message=asst, reasoning=reasoning, usage=usage)
                 if not calls:
-                    break
+                    late = take_steered(run_id, close=True)
+                    if not late:
+                        break
+                    inject(late)  # the user wrote while the model was finishing: answer that too
+                    continue
+                tool_steps += 1
                 for c in calls:
                     fn = c.get("function", {})
                     name = fn.get("name", "")
@@ -754,7 +900,11 @@ class Handler(BaseHTTPRequestHandler):
                         if name in COMMAND_TOOLS and not (auto_run and CFG["commands"]) and CFG["commands"] \
                                 and not self._approved(emit, name, args):
                             raise ToolError("the user declined to run this command")
-                        result, ok = run_tool(name, args), True
+                        if name == "update_notes":
+                            result, ok = save_notes(chat_id, args.get("notes")), True
+                            emit("notes", text=read_notes(chat_id))
+                        else:
+                            result, ok = run_tool(name, args), True
                     except ToolError as e:
                         result, ok = f"Error: {e}", False
                     except Exception as e:
@@ -778,6 +928,9 @@ class Handler(BaseHTTPRequestHandler):
                 emit("done")
             except ClientGone:
                 pass
+        finally:
+            with RUNS_LOCK:
+                RUNS.pop(run_id, None)
 
 
 def main():

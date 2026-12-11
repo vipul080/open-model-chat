@@ -4,11 +4,14 @@ import remarkGfm from "remark-gfm";
 import {
   ArrowUp, Square, Plus, FolderOpen, FolderPlus, FilePlus2, FilePen, FileText,
   MoveRight, ListTree, ChevronRight, Check, X, Sparkles, Brain, Cpu, AlertTriangle, Wrench, ChevronDown,
-  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload, HardDrive,
+  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload, HardDrive, NotebookPen,
 } from "lucide-react";
 
 const STORE = "omc-chat-v1";
 const PREFS = "omc-prefs-v1";
+const CHAT_ID = "omc-chat-id-v1";
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+function loadChatId() { let id = localStorage.getItem(CHAT_ID); if (!id) { id = newId(); localStorage.setItem(CHAT_ID, id); } return id; }
 function loadPrefs() { try { return JSON.parse(localStorage.getItem(PREFS) || "{}"); } catch { return {}; } }
 const TOOL_META = {
   list_folder: { icon: ListTree, label: "Listed folder", fail: "Couldn't list folder" },
@@ -17,6 +20,7 @@ const TOOL_META = {
   write_file: { icon: FilePlus2, label: "Wrote file", fail: "Couldn't write file" },
   edit_file: { icon: FilePen, label: "Edited file", fail: "Couldn't edit file" },
   append_file: { icon: FilePen, label: "Added to file", fail: "Couldn't add to file" },
+  update_notes: { icon: NotebookPen, label: "Updated its notes", fail: "Couldn't save notes" },
   rename_or_move: { icon: MoveRight, label: "Moved", fail: "Couldn't move" },
   run_command: { icon: Terminal, label: "Ran", fail: "Command failed" },
   command_output: { icon: ScrollText, label: "Checked output", fail: "Couldn't check output" },
@@ -64,6 +68,13 @@ function loadHistory() {
 
 export default function App() {
   const [msgs, setMsgs] = useState(loadHistory);
+  const [chatId, setChatId] = useState(loadChatId);
+  const [notes, setNotes] = useState("");
+  const [showNotes, setShowNotes] = useState(false);
+  useEffect(() => { try { localStorage.setItem(CHAT_ID, chatId); } catch {} }, [chatId]);
+  useEffect(() => {
+    fetch("/api/notes?chat=" + encodeURIComponent(chatId)).then((r) => r.json()).then((j) => setNotes(j.notes || "")).catch(() => {});
+  }, [chatId]);
   const [live, setLive] = useState(null); // {reasoning, content} while streaming
   const [busy, setBusy] = useState(false);
   const [input, setInput] = useState("");
@@ -77,6 +88,11 @@ export default function App() {
   const autoRun = commands && autoRunPref;
   const [elapsed, setElapsed] = useState(0);
   const abortRef = useRef(null);
+  const runRef = useRef("");          // id of the reply that is running, for messages sent meanwhile
+  const [pending, setPending] = useState([]); // messages sent while it runs, not yet read by the model
+  const pendingRef = useRef([]);
+  const laterRef = useRef([]);        // sent too late to join the run: sent as the next message
+  const setPend = (f) => { pendingRef.current = f(pendingRef.current); setPending(pendingRef.current); };
   const endRef = useRef(null);
   const taRef = useRef(null);
 
@@ -142,22 +158,44 @@ export default function App() {
     return { content, list, ask };
   }
 
-  async function send(text) {
-    text = text.trim();
-    const hasFiles = files.some((f) => f.status === "done");
-    if ((!text && !hasFiles) || busy || uploading) return;
+  async function steerSend(text) {
     const att = withAttachments(text);
-    const userMsg = { role: "user", content: att.content };
-    if (att.list.length) { userMsg._files = att.list; userMsg._text = att.ask; }
+    const item = { id: newId(), content: att.content, text: att.list.length ? att.ask : text, files: att.list };
+    setPend((p) => [...p, item]); setInput(""); setFiles([]);
+    try {
+      const r = await fetch("/api/steer", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: runRef.current, id: item.id, content: item.content }) });
+      const j = await r.json();
+      if (!j.queued && pendingRef.current.some((p) => p.id === item.id)) { // the reply just ended: send it next
+        setPend((p) => p.filter((x) => x.id !== item.id)); laterRef.current.push(item);
+      }
+    } catch { setPend((p) => p.filter((x) => x.id !== item.id)); laterRef.current.push(item); }
+  }
+
+  async function send(text, preset) {
+    text = (text || "").trim();
+    const hasFiles = files.some((f) => f.status === "done");
+    if ((!text && !hasFiles && !preset) || uploading) return;
+    if (busy) return steerSend(text);
+    let userMsg;
+    if (preset) {
+      userMsg = { role: "user", content: preset.content };
+      if (preset.files?.length || preset.text !== preset.content) { userMsg._files = preset.files; userMsg._text = preset.text; }
+    } else {
+      const att = withAttachments(text);
+      userMsg = { role: "user", content: att.content };
+      if (att.list.length) { userMsg._files = att.list; userMsg._text = att.ask; }
+    }
+    const runId = newId(); runRef.current = runId;
     const next = [...msgs, userMsg];
-    setMsgs(next); setInput(""); setFiles([]); setBusy(true); setLive({ reasoning: "", content: "" });
+    setMsgs(next); if (!preset) { setInput(""); setFiles([]); } setBusy(true); setLive({ reasoning: "", content: "" });
     const ctrl = new AbortController(); abortRef.current = ctrl;
     let acc = next;
     const push = (m) => { acc = [...acc, m]; setMsgs(acc); };
     try {
       const r = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: apiOnly(next), effort, model, tools, auto_run: autoRun }), signal: ctrl.signal,
+        body: JSON.stringify({ messages: apiOnly(next), effort, model, tools, auto_run: autoRun, chat_id: chatId, run_id: runId }), signal: ctrl.signal,
       });
       const rd = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
       for (;;) {
@@ -170,7 +208,14 @@ export default function App() {
           const ev = JSON.parse(line);
           if (ev.type === "step") setLive({ reasoning: "", content: "" });
           else if (ev.type === "status") setLive((l) => ({ ...l, status: ev.text }));
-          else if (ev.type === "reasoning") setLive((l) => ({ ...l, reasoning: (l?.reasoning || "") + ev.text }));
+          else if (ev.type === "notes") setNotes(ev.text || "");
+          else if (ev.type === "interrupted") setLive({ reasoning: "", content: "", status: "Reading your new message…" });
+          else if (ev.type === "injected") {
+            const p = pendingRef.current.find((x) => x.id === ev.id);
+            setPend((ps) => ps.filter((x) => x.id !== ev.id));
+            push({ ...ev.message, _text: p ? p.text : ev.message.content.replace(/^\[[^\]]*\]\n/, ""), _files: p?.files?.length ? p.files : undefined });
+          }
+          else if (ev.type === "reasoning") setLive((l) => ({ ...l, status: "", reasoning: (l?.reasoning || "") + ev.text }));
           else if (ev.type === "content") setLive((l) => ({ ...l, status: "", content: (l?.content || "") + ev.text }));
           else if (ev.type === "message") { setLive(null); push({ ...ev.message, _reasoning: ev.reasoning, _usage: ev.usage }); }
           else if (ev.type === "approve") setLive({ reasoning: "", content: "", approval: ev });
@@ -184,9 +229,22 @@ export default function App() {
       const last = acc[acc.length - 1];
       if (last?.role === "assistant" && last.tool_calls?.length) { acc = acc.slice(0, -1); setMsgs(acc); }
     } finally {
+      const left = pendingRef.current; setPend(() => []); runRef.current = "";
+      if (ctrl.signal.aborted) {   // Stop pressed: give unsent messages back to the box
+        const back = [...left, ...laterRef.current].map((x) => x.text).join("\n\n");
+        laterRef.current = []; if (back) setInput((v) => (v ? v + "\n\n" : "") + back);
+      } else laterRef.current.push(...left);
       setLive(null); setBusy(false); abortRef.current = null; taRef.current?.focus();
     }
   }
+
+  // Messages that arrived as a reply was ending go out as the next message.
+  useEffect(() => {
+    if (busy || !laterRef.current.length) return;
+    const items = laterRef.current; laterRef.current = [];
+    send("", { content: items.map((x) => x.content).join("\n\n"), text: items.map((x) => x.text).join("\n\n"),
+      files: items.flatMap((x) => x.files || []) });
+  }, [busy]);
 
   async function decide(allow, always) {
     const id = live?.approval?.id; if (!id) return;
@@ -214,7 +272,20 @@ export default function App() {
       )}
       <Header info={info} effort={effort} setEffort={setEffort} busy={busy}
         model={model} setModel={setModel} tools={tools} setTools={setTools} autoRun={autoRun} setAutoRun={setAutoRun} commands={commands}
-        onNew={() => { if (!busy) setMsgs([]); }} />
+        notes={notes} showNotes={showNotes} setShowNotes={setShowNotes}
+        onNew={() => { if (!busy) { setMsgs([]); setChatId(newId()); setNotes(""); setShowNotes(false); } }} />
+      {showNotes && (
+        <div className="border-b border-amber-200 bg-amber-50/70 dark:border-amber-900/50 dark:bg-amber-950/20">
+          <div className="mx-auto max-h-72 w-full max-w-3xl overflow-y-auto px-4 py-3">
+            <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+              <NotebookPen size={13} /> The model's notes for this chat
+            </div>
+            {notes
+              ? <div className="prose-chat text-sm text-zinc-800 dark:text-zinc-200"><ReactMarkdown remarkPlugins={[remarkGfm]}>{notes}</ReactMarkdown></div>
+              : <div className="text-xs text-zinc-500">No notes yet. The model writes notes when it works on a task with several steps.</div>}
+          </div>
+        </div>
+      )}
 
       <main className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-4 py-8">
@@ -231,13 +302,13 @@ export default function App() {
       </main>
 
       <Composer taRef={taRef} input={input} setInput={setInput} busy={busy} model={model} tools={tools} autoRun={autoRun} commands={commands}
-        full={!!info.full_access} files={files} onAddFiles={addFiles} onRemoveFile={(id) => { xhrs.current[id]?.abort(); setFiles((fs) => fs.filter((f) => f.id !== id)); }} uploading={uploading}
+        full={!!info.full_access} files={files} onAddFiles={addFiles} onRemoveFile={(id) => { xhrs.current[id]?.abort(); setFiles((fs) => fs.filter((f) => f.id !== id)); }} uploading={uploading} pending={pending}
         onSend={() => send(input)} onStop={() => abortRef.current?.abort()} />
     </div>
   );
 }
 
-function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, setTools, autoRun, setAutoRun, commands }) {
+function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, setTools, autoRun, setAutoRun, commands, notes, showNotes, setShowNotes }) {
   const status = info.model_ready === true ? ["Model ready", "bg-emerald-500"]
     : info.model_ready === false ? ["Model server not reachable", "bg-amber-500 animate-pulse"] : ["App offline", "bg-rose-500"];
   return (
@@ -299,6 +370,12 @@ function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, 
             ? "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300"
             : "border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-800 dark:hover:bg-zinc-900"}`}>
           <Wrench size={13} /> Tools {tools ? "on" : "off"}
+        </button>
+        <button onClick={() => setShowNotes(!showNotes)} title="What the model has written down to remember for this chat"
+          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${showNotes
+            ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+            : "border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"}`}>
+          <NotebookPen size={13} /> Notes{notes ? ` · ${notes.trim().split("\n").length}` : ""}
         </button>
         <button onClick={onNew} disabled={busy}
           className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-900">
@@ -470,7 +547,7 @@ function ToolCard({ m }) {
   const ok = m._ok ?? !String(m.content).startsWith("Error");
   const a = m._args || {};
   const target = a.command || a.path || a.id || (a.source && `${a.source} → ${a.destination}`) || "";
-  const detail = m._name === "write_file" || m._name === "append_file" ? a.content : m._name === "edit_file" ? `- ${a.old_text}\n+ ${a.new_text}` : m.content;
+  const detail = m._name === "write_file" || m._name === "append_file" ? a.content : m._name === "update_notes" ? a.notes : m._name === "edit_file" ? `- ${a.old_text}\n+ ${a.new_text}` : m.content;
   return (
     <div className="pl-11">
       <div className={`overflow-hidden rounded-xl border bg-white text-sm dark:bg-zinc-900 ${ok
@@ -495,7 +572,7 @@ function ToolCard({ m }) {
   );
 }
 
-function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun, commands, files, onAddFiles, onRemoveFile, uploading, full }) {
+function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun, commands, files, onAddFiles, onRemoveFile, uploading, full, pending = [] }) {
   const pickRef = useRef(null);
   const canSend = (input.trim() || files.some((f) => f.status === "done")) && !uploading;
   useEffect(() => {
@@ -505,6 +582,17 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, 
   return (
     <div className="border-t border-zinc-200/70 bg-gradient-to-t from-zinc-50 via-zinc-50 to-transparent px-4 pb-5 pt-3 dark:border-zinc-800/70 dark:from-zinc-950 dark:via-zinc-950">
       <div className="mx-auto max-w-3xl">
+        {pending.length > 0 && (
+          <div className="mb-2 space-y-1">
+            {pending.map((p) => (
+              <div key={p.id} className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-indigo-300">
+                <Loader2 size={12} className="shrink-0 animate-spin" />
+                <span className="min-w-0 flex-1 truncate">{p.text || "(attachments)"}</span>
+                <span className="shrink-0 text-indigo-500/80">sent · it'll read this right away</span>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="rounded-2xl border border-zinc-200 bg-white p-2 shadow-sm transition focus-within:border-indigo-400 focus-within:shadow-md focus-within:shadow-indigo-500/10 dark:border-zinc-800 dark:bg-zinc-900">
         {files.length > 0 && (
           <div className="flex flex-wrap gap-1.5 px-1 pb-2">
@@ -524,7 +612,7 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, 
         )}
         <div className="flex items-end gap-2">
           <input ref={pickRef} type="file" multiple hidden onChange={(e) => { onAddFiles(e.target.files); e.target.value = ""; }} />
-          <button onClick={() => pickRef.current?.click()} disabled={busy} title="Attach files (or drop them anywhere)"
+          <button onClick={() => pickRef.current?.click()} title="Attach files (or drop them anywhere)"
             className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-200">
             <Paperclip size={17} />
           </button>
@@ -532,8 +620,14 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, 
             onPaste={(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); onAddFiles(e.clipboardData.files); } }}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(); } }}
-            placeholder={model ? `Message ${model}…` : "Message…"}
+            placeholder={busy ? "Message while it works… it reads it right away" : model ? `Message ${model}…` : "Message…"}
             className="max-h-56 flex-1 resize-none bg-transparent px-2 py-1.5 text-[15px] outline-none placeholder:text-zinc-400" />
+          {busy && canSend && (
+            <button onClick={onSend} title="Send now: the model reads it right away"
+              className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-600 text-white transition hover:bg-indigo-500">
+              <ArrowUp size={17} />
+            </button>
+          )}
           {busy ? (
             <button onClick={onStop} title="Stop"
               className="grid h-9 w-9 place-items-center rounded-xl bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900">

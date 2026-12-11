@@ -74,6 +74,10 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 | [vLLM](https://github.com/vllm-project/vllm) | `vllm serve <repo> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
 | [LookAtMyQuant](https://github.com/ShinMegamiBoson/lookatmyquant) | `lamq serve <model> --port 8080` | `http://127.0.0.1:8080/v1` |
 
+**Notes.** The model keeps working notes for each chat with an `update_notes` tool (goal, checklist, facts it has verified, next step). The app shows the latest notes to the model at every step and reminds it to start notes on multi-step tasks, which keeps it on track and cuts down on made-up details. Click **Notes** in the header to see them; they are saved in `.chat-notes/` in the workspace.
+
+**Message while it works.** You can keep typing while a reply is running. A new message interrupts the current step (even mid-thinking), is added to the chat, and the step restarts with it. Messages that arrive as a reply ends are sent next; pressing Stop puts unsent ones back in the box.
+
 **Long chats are kept small.** In every turn before your latest message, big tool outputs and file contents are cut to their first and last lines (the model can read the file again if it needs it). This is deterministic, so the server's prompt cache keeps working.
 
 **Context size matters for long chats.** If a chat outgrows the model's context, the model gets cut off mid-reply; a cut-off tool call is retried once, then the app asks you to start a new chat, and it warns you when a chat is about 85% full (llama.cpp servers only). With llama.cpp you can raise the limit, e.g. `-c 262144 -np 1 --cache-type-k q8_0 --cache-type-v q8_0` for the model's full context with a compact cache.
