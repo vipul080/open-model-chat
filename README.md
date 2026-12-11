@@ -6,6 +6,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 
 - **Streaming chat** with Markdown, code blocks and tables
 - **Model menu** filled from whatever your server has loaded
+- **File uploads:** attach with the paperclip, drag and drop, or paste; files land in `uploads/` in the workspace (25 MB max each, never overwritten)
 - **File tools:** list, read, create folder, write, edit, rename/move, each shown as a card you can expand
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
 - **⚡ Turbo mode:** one click to let commands run without asking
@@ -73,6 +74,7 @@ Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral a
 
 ## How the tools stay safe
 
+- Uploads keep only the file's own name (no folders), go into `uploads/`, never overwrite, and hidden names like `.env` are refused.
 - Every path is resolved and checked against the workspace folder. Anything outside it, including `../` tricks, absolute paths and symlinks pointing out, is refused.
 - There is no delete tool. `write_file` can overwrite a file, and `rename_or_move` refuses to replace an existing target.
 - The system prompt tells the model to use tools only when you ask, and to read a file before editing it.

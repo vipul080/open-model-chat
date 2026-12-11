@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 import {
   ArrowUp, Square, Plus, FolderOpen, FolderPlus, FilePlus2, FilePen, FileText,
   MoveRight, ListTree, ChevronRight, Check, X, Sparkles, Brain, Cpu, AlertTriangle, Wrench, ChevronDown,
-  Terminal, ScrollText, Zap,
+  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload,
 } from "lucide-react";
 
 const STORE = "omc-chat-v1";
@@ -33,7 +33,19 @@ function splitThink(c = "") {
   return m ? [m[1].trim(), c.slice(m[0].length)] : ["", c];
 }
 const apiOnly = (msgs) =>
-  msgs.filter((m) => m.role !== "error").map(({ _reasoning, _name, _args, _ok, _usage, ...m }) => m);
+  msgs.filter((m) => m.role !== "error").map(({ _reasoning, _name, _args, _ok, _usage, _files, _text, ...m }) => m);
+const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const MAX_FILE = 25 * 1024 * 1024;
+const INLINE_MAX = 100 * 1024; // with tools off, small text files are pasted into the message
+
+function readAsBase64(file) {
+  return new Promise((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1] || "");
+    r.onerror = () => fail(r.error);
+    r.readAsDataURL(file);
+  });
+}
 
 function loadHistory() {
   try { return JSON.parse(localStorage.getItem(STORE) || "[]"); } catch { return []; }
@@ -82,11 +94,53 @@ export default function App() {
     return () => clearInterval(id);
   }, [busy]);
 
+  const [files, setFiles] = useState([]); // attachments for the next message
+  const [dragging, setDragging] = useState(false);
+  const uploading = files.some((f) => f.status === "uploading");
+
+  async function addFiles(list) {
+    for (const file of Array.from(list || [])) {
+      const id = Math.random().toString(36).slice(2);
+      if (file.size > MAX_FILE) {
+        setFiles((fs) => [...fs, { id, name: file.name, size: file.size, status: "error", error: "over 25 MB" }]);
+        continue;
+      }
+      setFiles((fs) => [...fs, { id, name: file.name, size: file.size, status: "uploading" }]);
+      try {
+        const inline = file.size <= INLINE_MAX ? await file.text().catch(() => null) : null;
+        const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: file.name, data: await readAsBase64(file) }) });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || r.status);
+        setFiles((fs) => fs.map((f) => f.id === id ? { ...f, status: "done", path: j.path, text: j.text, inline: j.text ? inline : null } : f));
+      } catch (e) {
+        setFiles((fs) => fs.map((f) => f.id === id ? { ...f, status: "error", error: String(e.message || e) } : f));
+      }
+    }
+  }
+
+  function withAttachments(text) {
+    const done = files.filter((f) => f.status === "done");
+    if (!done.length) return { content: text, list: [] };
+    const list = done.map((f) => ({ name: f.name, path: f.path, size: f.size }));
+    const ask = text || "Please look at the attached file" + (done.length > 1 ? "s." : ".");
+    let content = ask + "\n\n[Attached files, saved in the workspace: " +
+      done.map((f) => `${f.path} (${fmtSize(f.size)}${f.text ? "" : ", binary"})`).join(", ") + "]";
+    if (!tools) {
+      for (const f of done) if (f.inline != null) content += `\n\n--- ${f.name} ---\n\`\`\`\n${f.inline}\n\`\`\``;
+    }
+    return { content, list, ask };
+  }
+
   async function send(text) {
     text = text.trim();
-    if (!text || busy) return;
-    const next = [...msgs, { role: "user", content: text }];
-    setMsgs(next); setInput(""); setBusy(true); setLive({ reasoning: "", content: "" });
+    const hasFiles = files.some((f) => f.status === "done");
+    if ((!text && !hasFiles) || busy || uploading) return;
+    const att = withAttachments(text);
+    const userMsg = { role: "user", content: att.content };
+    if (att.list.length) { userMsg._files = att.list; userMsg._text = att.ask; }
+    const next = [...msgs, userMsg];
+    setMsgs(next); setInput(""); setFiles([]); setBusy(true); setLive({ reasoning: "", content: "" });
     const ctrl = new AbortController(); abortRef.current = ctrl;
     let acc = next;
     const push = (m) => { acc = [...acc, m]; setMsgs(acc); };
@@ -137,7 +191,17 @@ export default function App() {
   const empty = msgs.length === 0 && !live;
 
   return (
-    <div className="flex h-full flex-col text-zinc-900 dark:text-zinc-100">
+    <div className="relative flex h-full flex-col text-zinc-900 dark:text-zinc-100"
+      onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}
+      onDrop={(e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); } }}>
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 z-50 grid place-items-center bg-indigo-500/10 backdrop-blur-sm">
+          <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-indigo-400 bg-white/90 px-10 py-8 text-indigo-700 shadow-xl dark:bg-zinc-900/90 dark:text-indigo-300">
+            <Upload size={28} /><div className="text-sm font-semibold">Drop files to attach</div>
+          </div>
+        </div>
+      )}
       <Header info={info} effort={effort} setEffort={setEffort} busy={busy}
         model={model} setModel={setModel} tools={tools} setTools={setTools} autoRun={autoRun} setAutoRun={setAutoRun} commands={commands}
         onNew={() => { if (!busy) setMsgs([]); }} />
@@ -157,6 +221,7 @@ export default function App() {
       </main>
 
       <Composer taRef={taRef} input={input} setInput={setInput} busy={busy} model={model} tools={tools} autoRun={autoRun} commands={commands}
+        files={files} onAddFiles={addFiles} onRemoveFile={(id) => setFiles((fs) => fs.filter((f) => f.id !== id))} uploading={uploading}
         onSend={() => send(input)} onStop={() => abortRef.current?.abort()} />
     </div>
   );
@@ -261,8 +326,20 @@ function Message({ m }) {
   if (m.role === "user")
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-indigo-600 px-4 py-2.5 text-[15px] text-white shadow-sm">
-          {m.content}
+        <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+          {m._files?.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {m._files.map((f) => (
+                <span key={f.path} title={f.path}
+                  className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+                  <FileText size={12} className="text-indigo-500" /> {f.name} <span className="text-zinc-400">{fmtSize(f.size)}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="whitespace-pre-wrap rounded-2xl rounded-br-md bg-indigo-600 px-4 py-2.5 text-[15px] text-white shadow-sm">
+            {m._text ?? m.content}
+          </div>
         </div>
       </div>
     );
@@ -400,7 +477,9 @@ function ToolCard({ m }) {
   );
 }
 
-function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun, commands }) {
+function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun, commands, files, onAddFiles, onRemoveFile, uploading }) {
+  const pickRef = useRef(null);
+  const canSend = (input.trim() || files.some((f) => f.status === "done")) && !uploading;
   useEffect(() => {
     const t = taRef.current; if (!t) return;
     t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px";
@@ -408,8 +487,30 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, 
   return (
     <div className="border-t border-zinc-200/70 bg-gradient-to-t from-zinc-50 via-zinc-50 to-transparent px-4 pb-5 pt-3 dark:border-zinc-800/70 dark:from-zinc-950 dark:via-zinc-950">
       <div className="mx-auto max-w-3xl">
-        <div className="flex items-end gap-2 rounded-2xl border border-zinc-200 bg-white p-2 shadow-sm transition focus-within:border-indigo-400 focus-within:shadow-md focus-within:shadow-indigo-500/10 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="rounded-2xl border border-zinc-200 bg-white p-2 shadow-sm transition focus-within:border-indigo-400 focus-within:shadow-md focus-within:shadow-indigo-500/10 dark:border-zinc-800 dark:bg-zinc-900">
+        {files.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 px-1 pb-2">
+            {files.map((f) => (
+              <span key={f.id} title={f.error || f.path || f.name}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${f.status === "error"
+                  ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                  : "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>
+                {f.status === "uploading" ? <Loader2 size={12} className="animate-spin" /> : f.status === "error" ? <AlertTriangle size={12} /> : <FileText size={12} className="text-indigo-500" />}
+                <span className="max-w-[180px] truncate">{f.name}</span>
+                <span className="text-zinc-400">{f.status === "error" ? f.error : fmtSize(f.size)}</span>
+                <button onClick={() => onRemoveFile(f.id)} title="Remove" className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-700"><X size={11} /></button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="flex items-end gap-2">
+          <input ref={pickRef} type="file" multiple hidden onChange={(e) => { onAddFiles(e.target.files); e.target.value = ""; }} />
+          <button onClick={() => pickRef.current?.click()} disabled={busy} title="Attach files (or drop them anywhere)"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-zinc-500 transition hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-200">
+            <Paperclip size={17} />
+          </button>
           <textarea ref={taRef} rows={1} value={input} autoFocus
+            onPaste={(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); onAddFiles(e.clipboardData.files); } }}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(); } }}
             placeholder={model ? `Message ${model}…` : "Message…"}
@@ -420,11 +521,12 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, 
               <Square size={14} fill="currentColor" />
             </button>
           ) : (
-            <button onClick={onSend} disabled={!input.trim()} title="Send"
+            <button onClick={onSend} disabled={!canSend} title={uploading ? "Uploading…" : "Send"}
               className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-600 text-white transition hover:bg-indigo-500 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800">
               <ArrowUp size={17} />
             </button>
           )}
+        </div>
         </div>
         <p className="mt-2 text-center text-[11px] text-zinc-400">
           {tools && !commands ? "Edits files in your shared folder · can't run commands" : tools ? (autoRun ? "Turbo on · runs commands without asking · edits files in the workspace" : "Runs locally · edits files in the workspace · asks before running commands") : "Runs locally · tools off"}

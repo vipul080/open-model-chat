@@ -33,6 +33,8 @@ MAX_STEPS = 25
 MAX_READ = 200_000
 CMD_TIMEOUT = 300      # seconds for a foreground command
 OUT_LIMIT = 8000       # characters of command output sent back to the model
+MAX_UPLOAD = 25 * 1024 * 1024  # bytes per uploaded file
+UPLOAD_DIR = "uploads"         # uploads go here inside the workspace
 APPROVAL_WAIT = 600    # seconds to wait for the user to click Allow / Deny
 LOG_DIR = Path(tempfile.gettempdir()) / "open-model-chat"
 PROCS = {}             # background process id -> {"proc", "log", "command"}
@@ -132,6 +134,7 @@ Rules:
 - Before editing an existing file, read it first.
 - write_file content must be the file's full text as a string (for JSON files, the JSON text).
 - You cannot delete files or folders. If asked, say so.
+- Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them.
 - After using tools, briefly tell the user what you did."""
     return f"""You are a helpful assistant running locally on the user's computer.
 You can work with files and folders, and run shell commands, using your tools, but ONLY when the user asks you to.
@@ -145,6 +148,7 @@ Rules:
   with run_command background=true, check command_output, and tell the user the URL to open.
 - Never use commands to delete files or folders, or to change anything outside the workspace, unless the user explicitly asks.
 - If the user declines a command, do not retry it; ask what they would like instead.
+- Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them.
 - After using tools, briefly tell the user what you did."""
 
 
@@ -482,6 +486,39 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             PENDING.pop(aid, None)
 
+    def _upload(self):
+        """Save one file into <workspace>/uploads. Body: {"name": str, "data": base64}. Never overwrites."""
+        length = int(self.headers.get("Content-Length", 0))
+        if length > MAX_UPLOAD * 4 // 3 + 4096:
+            return self._json({"error": f"file too large (max {MAX_UPLOAD // 1048576} MB)"}, 413)
+        try:
+            req = json.loads(self.rfile.read(length))
+            name = Path(str(req.get("name") or "")).name.strip()  # drop any folders from the name
+            data = base64.b64decode(req.get("data") or "", validate=True)
+        except Exception:
+            return self._json({"error": "bad upload"}, 400)
+        if not name or name in (".", "..") or name.startswith("."):
+            return self._json({"error": "bad file name"}, 400)
+        if len(data) > MAX_UPLOAD:
+            return self._json({"error": f"file too large (max {MAX_UPLOAD // 1048576} MB)"}, 413)
+        try:
+            folder = safe_path(UPLOAD_DIR)
+            folder.mkdir(parents=True, exist_ok=True)
+            stem, suffix, n = Path(name).stem, Path(name).suffix, 1
+            target = safe_path(f"{UPLOAD_DIR}/{name}")
+            while target.exists():
+                n += 1
+                target = safe_path(f"{UPLOAD_DIR}/{stem} ({n}){suffix}")
+            target.write_bytes(data)
+        except ToolError as e:
+            return self._json({"error": str(e)}, 400)
+        try:
+            data.decode("utf-8")
+            is_text = True
+        except UnicodeDecodeError:
+            is_text = False
+        return self._json({"path": show(target), "size": len(data), "text": is_text})
+
     def do_GET(self):
         if not self._local_only():
             return
@@ -508,6 +545,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._local_only():
             return
+        if self.path == "/api/upload":
+            return self._upload()
         if self.path == "/api/approve":
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
