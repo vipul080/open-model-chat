@@ -80,6 +80,14 @@ TOOLS = [
             "content": {"type": "string", "description": "The full text to write."}},
             "required": ["path", "content"]}}},
     {"type": "function", "function": {
+        "name": "append_file",
+        "description": "Add text to the end of a file (creates it if missing). Use this to write large files in parts: "
+                       "write_file with the first ~150 lines, then append_file for each next part.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "File path."},
+            "content": {"type": "string", "description": "Text to add at the end."}},
+            "required": ["path", "content"]}}},
+    {"type": "function", "function": {
         "name": "edit_file",
         "description": "Replace one exact piece of text in an existing file. old_text must appear exactly once.",
         "parameters": {"type": "object", "properties": {
@@ -134,6 +142,7 @@ Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
 - Before editing an existing file, read it first.
 - write_file content must be the file's full text as a string (for JSON files, the JSON text).
+- For files longer than about 150 lines, write them in parts: write_file with the first part, then append_file for the rest.
 - You cannot delete files or folders. If asked, say so.
 - Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them.
 - After using tools, briefly tell the user what you did."""
@@ -150,6 +159,7 @@ Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
 - Before editing an existing file, read it first.
 - write_file content must be the file's full text as a string (for JSON files, the JSON text).
+- For files longer than about 150 lines, write them in parts: write_file with the first part, then append_file for the rest.
 - To run an app: install dependencies with a normal command (e.g. npm install), then start servers or watchers
   with run_command background=true, check command_output, and tell the user the URL to open.
 - Never use commands to delete files or folders unless the user explicitly asks{"." if CFG["full_access"] else ", and never change anything outside the workspace unless the user explicitly asks."}
@@ -165,6 +175,33 @@ class ToolError(Exception):
 
 class ClientGone(Exception):
     pass
+
+
+class BadToolCall(RuntimeError):
+    """The model produced a tool call the server couldn't parse (often: it ran out of context mid-call)."""
+
+
+def raise_backend_error(code, detail):
+    if "Failed to parse tool call" in detail or "parse error" in detail:
+        raise BadToolCall(detail)
+    raise RuntimeError(f"model server returned {code}: {detail[:300]}")
+
+
+_N_CTX = {}
+
+
+def context_size():
+    """Model context length from llama.cpp's /props (None for servers that don't say)."""
+    if "n" not in _N_CTX:
+        try:
+            root = CFG["base_url"].rstrip("/")
+            root = root[:-3] if root.endswith("/v1") else root
+            with urllib.request.urlopen(root + "/props", timeout=3) as r:
+                d = json.load(r)
+            _N_CTX["n"] = (d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx")
+        except Exception:
+            _N_CTX["n"] = None
+    return _N_CTX["n"]
 
 
 # ---------------------------------------------------------------- file tools
@@ -226,6 +263,17 @@ def run_tool(name: str, args: dict) -> str:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         return f"{'overwrote' if existed else 'created'} {show(p)} ({len(content.encode())} bytes)"
+    if name == "append_file":
+        p = safe_path(args.get("path"))
+        content = args.get("content")
+        if not isinstance(content, str):
+            raise ToolError("content must be text")
+        if p.is_dir():
+            raise ToolError(f"{show(p)} is a folder")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(content)
+        return f"appended {len(content.encode())} bytes to {show(p)} (now {p.stat().st_size} bytes)"
     if name == "edit_file":
         p = safe_path(args.get("path"))
         old, new = args.get("old_text"), args.get("new_text")
@@ -382,8 +430,7 @@ def call_model(model, messages, effort, use_tools, on_event):
                 time.sleep(2)
                 waited += 2
             else:
-                detail = e.read().decode("utf-8", "replace")[:300]
-                raise RuntimeError(f"model server returned {e.code}: {detail}")
+                raise_backend_error(e.code, e.read().decode("utf-8", "replace"))
 
     content, reasoning, calls, usage = [], [], {}, None
     with resp as r:
@@ -397,7 +444,7 @@ def call_model(model, messages, effort, use_tools, on_event):
             obj = json.loads(data)
             if "error" in obj:
                 err = obj["error"]
-                raise RuntimeError(err.get("message", "model error") if isinstance(err, dict) else str(err))
+                raise_backend_error(500, err.get("message", "model error") if isinstance(err, dict) else str(err))
             if obj.get("usage"):
                 usage = obj["usage"]
             for ch in obj.get("choices") or []:
@@ -596,9 +643,30 @@ class Handler(BaseHTTPRequestHandler):
             if not model:
                 models = list_models()
                 model = models[0] if models else ""
+            retried = warned_full = False
             for _ in range(MAX_STEPS):
                 emit("step")
-                asst, reasoning, usage = call_model(model, messages, effort, use_tools, lambda k, t: emit(k, text=t))
+                try:
+                    asst, reasoning, usage = call_model(model, messages, effort, use_tools, lambda k, t: emit(k, text=t))
+                except BadToolCall:
+                    n_ctx = context_size()
+                    used = sum(len(json.dumps(m)) for m in messages) // 3  # rough token estimate
+                    if retried or (n_ctx and used > 0.8 * n_ctx):
+                        emit("error", text="The model's reply got cut off in the middle of a file action. "
+                             "This chat is probably too long for the model's memory: start a New chat "
+                             "(and for big files, ask it to write them in parts).")
+                        break
+                    retried = True
+                    emit("status", text="Model sent a broken file action, retrying…")
+                    messages.append({"role": "system", "content":
+                        "Your previous tool call was cut off and could not be parsed. Try again: keep each tool call "
+                        "short. For long files use write_file for the first ~150 lines, then append_file for the rest."})
+                    continue
+                n_ctx = context_size()
+                if n_ctx and usage and usage.get("prompt_tokens", 0) > 0.85 * n_ctx and not warned_full:
+                    warned_full = True
+                    emit("error", text="This chat is nearly full (the model's memory holds about "
+                         f"{n_ctx // 1000}K tokens). Start a New chat soon so replies don't get cut off.")
                 calls = asst.get("tool_calls") or []
                 messages.append(asst)
                 emit("message", message=asst, reasoning=reasoning, usage=usage)

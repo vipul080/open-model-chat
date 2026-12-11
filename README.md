@@ -7,7 +7,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Streaming chat** with Markdown, code blocks and tables
 - **Model menu** filled from whatever your server has loaded
 - **File uploads:** attach with the paperclip, drag and drop, or paste; files land in `uploads/` in the workspace (25 MB max each, never overwritten)
-- **File tools:** list, read, create folder, write, edit, rename/move, each shown as a card you can expand
+- **File tools:** list, read, create folder, write, append, edit, rename/move, each shown as a card you can expand
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
 - **⚡ Turbo mode:** one click to let commands run without asking
 - **Full-access mode (opt-in):** `--full-access` lets the file tools work anywhere on your computer, for local use only
@@ -71,6 +71,8 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 | [MLX-LM](https://github.com/ml-explore/mlx-lm) (Apple Silicon) | `mlx_lm.server --model <repo> --port 8080` | `http://127.0.0.1:8080/v1` |
 | [vLLM](https://github.com/vllm-project/vllm) | `vllm serve <repo> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
 | [LookAtMyQuant](https://github.com/ShinMegamiBoson/lookatmyquant) | `lamq serve <model> --port 8080` | `http://127.0.0.1:8080/v1` |
+
+**Context size matters for long chats.** If a chat outgrows the model's context, the model gets cut off mid-reply; a cut-off tool call is retried once, then the app asks you to start a new chat, and it warns you when a chat is about 85% full (llama.cpp servers only). With llama.cpp you can raise the limit, e.g. `-c 262144 -np 1 --cache-type-k q8_0 --cache-type-v q8_0` for the model's full context with a compact cache.
 
 Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral and similar instruction-tuned models handle it well; small or heavily quantized models slip more often. When a tool call is malformed or rejected, the app shows it as a failed card and nothing changes on disk.
 

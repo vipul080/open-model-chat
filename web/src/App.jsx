@@ -16,6 +16,7 @@ const TOOL_META = {
   create_folder: { icon: FolderPlus, label: "Created folder", fail: "Couldn't create folder" },
   write_file: { icon: FilePlus2, label: "Wrote file", fail: "Couldn't write file" },
   edit_file: { icon: FilePen, label: "Edited file", fail: "Couldn't edit file" },
+  append_file: { icon: FilePen, label: "Added to file", fail: "Couldn't add to file" },
   rename_or_move: { icon: MoveRight, label: "Moved", fail: "Couldn't move" },
   run_command: { icon: Terminal, label: "Ran", fail: "Command failed" },
   command_output: { icon: ScrollText, label: "Checked output", fail: "Couldn't check output" },
@@ -460,7 +461,7 @@ function ToolCard({ m }) {
   const ok = m._ok ?? !String(m.content).startsWith("Error");
   const a = m._args || {};
   const target = a.command || a.path || a.id || (a.source && `${a.source} → ${a.destination}`) || "";
-  const detail = m._name === "write_file" ? a.content : m._name === "edit_file" ? `- ${a.old_text}\n+ ${a.new_text}` : m.content;
+  const detail = m._name === "write_file" || m._name === "append_file" ? a.content : m._name === "edit_file" ? `- ${a.old_text}\n+ ${a.new_text}` : m.content;
   return (
     <div className="pl-11">
       <div className={`overflow-hidden rounded-xl border bg-white text-sm dark:bg-zinc-900 ${ok
