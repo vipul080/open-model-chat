@@ -74,6 +74,8 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 | [vLLM](https://github.com/vllm-project/vllm) | `vllm serve <repo> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
 | [LookAtMyQuant](https://github.com/ShinMegamiBoson/lookatmyquant) | `lamq serve <model> --port 8080` | `http://127.0.0.1:8080/v1` |
 
+**Long chats are kept small.** In every turn before your latest message, big tool outputs and file contents are cut to their first and last lines (the model can read the file again if it needs it). This is deterministic, so the server's prompt cache keeps working.
+
 **Context size matters for long chats.** If a chat outgrows the model's context, the model gets cut off mid-reply; a cut-off tool call is retried once, then the app asks you to start a new chat, and it warns you when a chat is about 85% full (llama.cpp servers only). With llama.cpp you can raise the limit, e.g. `-c 262144 -np 1 --cache-type-k q8_0 --cache-type-v q8_0` for the model's full context with a compact cache.
 
 Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral and similar instruction-tuned models handle it well; small or heavily quantized models slip more often. When a tool call is malformed or rejected, the app shows it as a failed card and nothing changes on disk.

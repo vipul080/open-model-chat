@@ -332,6 +332,46 @@ def clip(text: str) -> str:
     return text if len(text) <= OUT_LIMIT else "...(earlier output cut)...\n" + text[-OUT_LIMIT:]
 
 
+OLD_KEEP = 2000  # chars of an earlier turn's tool output / file text kept in the history sent to the model
+
+
+def _shorten(text: str, what: str) -> str:
+    if len(text) <= OLD_KEEP:
+        return text
+    cut = len(text) - 1500
+    return (text[:1200] + f"\n...[{cut:,} characters of this {what} left out to keep the chat short; "
+            "read the file or run the command again if you need them]...\n" + text[-300:])
+
+
+def compact_history(history: list) -> list:
+    """Shrink big tool results and big tool-call arguments (file contents) in earlier turns.
+    The current turn (from the last user message on) is left whole. The result is deterministic,
+    so the model server's prompt cache still matches the unchanged start of the chat."""
+    last_user = max((i for i, m in enumerate(history) if m.get("role") == "user"), default=0)
+    out = []
+    for i, m in enumerate(history):
+        if i >= last_user:
+            out.append(m)
+            continue
+        if m.get("role") == "tool" and isinstance(m.get("content"), str):
+            m = {**m, "content": _shorten(m["content"], "tool output")}
+        elif m.get("role") == "assistant" and m.get("tool_calls"):
+            calls = []
+            for c in m["tool_calls"]:
+                fn = c.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except (TypeError, ValueError):
+                    args = None
+                if isinstance(args, dict) and any(isinstance(v, str) and len(v) > OLD_KEEP for v in args.values()):
+                    args = {k: (_shorten(v, "file text") if isinstance(v, str) else v) for k, v in args.items()}
+                    c = {**c, "function": {**fn, "arguments": json.dumps(args, ensure_ascii=False)}}
+                calls.append(c)
+            m = {**m, "tool_calls": calls}
+        out.append(m)
+    return out
+
+
 def read_log(path: Path) -> str:
     try:
         return path.read_bytes()[-200_000:].decode("utf-8", "replace")
@@ -670,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 raise ClientGone()
 
-        messages = [{"role": "system", "content": system_prompt()}] + history
+        messages = [{"role": "system", "content": system_prompt()}] + compact_history(history)
         try:
             if not model:
                 models = list_models()
