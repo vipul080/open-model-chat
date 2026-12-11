@@ -4,18 +4,22 @@ import remarkGfm from "remark-gfm";
 import {
   ArrowUp, Square, Plus, FolderOpen, FolderPlus, FilePlus2, FilePen, FileText,
   MoveRight, ListTree, ChevronRight, Check, X, Sparkles, Brain, Cpu, AlertTriangle, Wrench, ChevronDown,
+  Terminal, ScrollText, Zap,
 } from "lucide-react";
 
 const STORE = "omc-chat-v1";
 const PREFS = "omc-prefs-v1";
 function loadPrefs() { try { return JSON.parse(localStorage.getItem(PREFS) || "{}"); } catch { return {}; } }
 const TOOL_META = {
-  list_folder: { icon: ListTree, label: "Listed folder" },
-  read_file: { icon: FileText, label: "Read file" },
-  create_folder: { icon: FolderPlus, label: "Created folder" },
-  write_file: { icon: FilePlus2, label: "Wrote file" },
-  edit_file: { icon: FilePen, label: "Edited file" },
-  rename_or_move: { icon: MoveRight, label: "Moved" },
+  list_folder: { icon: ListTree, label: "Listed folder", fail: "Couldn't list folder" },
+  read_file: { icon: FileText, label: "Read file", fail: "Couldn't read file" },
+  create_folder: { icon: FolderPlus, label: "Created folder", fail: "Couldn't create folder" },
+  write_file: { icon: FilePlus2, label: "Wrote file", fail: "Couldn't write file" },
+  edit_file: { icon: FilePen, label: "Edited file", fail: "Couldn't edit file" },
+  rename_or_move: { icon: MoveRight, label: "Moved", fail: "Couldn't move" },
+  run_command: { icon: Terminal, label: "Ran", fail: "Command failed" },
+  command_output: { icon: ScrollText, label: "Checked output", fail: "Couldn't check output" },
+  stop_command: { icon: Square, label: "Stopped", fail: "Couldn't stop" },
 };
 const SUGGESTIONS = [
   "Create a folder called notes with a todo.md listing 3 tasks",
@@ -44,6 +48,7 @@ export default function App() {
   const [effort, setEffort] = useState(prefs0.effort || "default");
   const [model, setModel] = useState(prefs0.model || "");
   const [tools, setTools] = useState(prefs0.tools ?? true);
+  const [autoRun, setAutoRun] = useState(prefs0.autoRun ?? false);
   const [info, setInfo] = useState({ workspace: "", models: [], model_ready: null });
   const [elapsed, setElapsed] = useState(0);
   const abortRef = useRef(null);
@@ -51,7 +56,7 @@ export default function App() {
   const taRef = useRef(null);
 
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify(msgs)); } catch {} }, [msgs]);
-  useEffect(() => { try { localStorage.setItem(PREFS, JSON.stringify({ effort, model, tools })); } catch {} }, [effort, model, tools]);
+  useEffect(() => { try { localStorage.setItem(PREFS, JSON.stringify({ effort, model, tools, autoRun })); } catch {} }, [effort, model, tools, autoRun]);
   useEffect(() => {
     if (info.models?.length && !info.models.includes(model)) setModel(info.default_model || info.models[0]);
   }, [info]);
@@ -86,7 +91,7 @@ export default function App() {
     try {
       const r = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: apiOnly(next), effort, model, tools }), signal: ctrl.signal,
+        body: JSON.stringify({ messages: apiOnly(next), effort, model, tools, auto_run: autoRun }), signal: ctrl.signal,
       });
       const rd = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
       for (;;) {
@@ -102,6 +107,7 @@ export default function App() {
           else if (ev.type === "reasoning") setLive((l) => ({ ...l, reasoning: (l?.reasoning || "") + ev.text }));
           else if (ev.type === "content") setLive((l) => ({ ...l, status: "", content: (l?.content || "") + ev.text }));
           else if (ev.type === "message") { setLive(null); push({ ...ev.message, _reasoning: ev.reasoning, _usage: ev.usage }); }
+          else if (ev.type === "approve") setLive({ reasoning: "", content: "", approval: ev });
           else if (ev.type === "tool") push({ ...ev.message, _name: ev.name, _args: ev.args, _ok: ev.ok });
           else if (ev.type === "error") push({ role: "error", content: ev.text });
         }
@@ -116,12 +122,22 @@ export default function App() {
     }
   }
 
+  async function decide(allow, always) {
+    const id = live?.approval?.id; if (!id) return;
+    if (always) setAutoRun(true);
+    setLive((l) => ({ ...l, approval: null, status: allow ? "Running command" : "" }));
+    try {
+      await fetch("/api/approve", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, allow }) });
+    } catch {}
+  }
+
   const empty = msgs.length === 0 && !live;
 
   return (
     <div className="flex h-full flex-col text-zinc-900 dark:text-zinc-100">
       <Header info={info} effort={effort} setEffort={setEffort} busy={busy}
-        model={model} setModel={setModel} tools={tools} setTools={setTools}
+        model={model} setModel={setModel} tools={tools} setTools={setTools} autoRun={autoRun} setAutoRun={setAutoRun}
         onNew={() => { if (!busy) setMsgs([]); }} />
 
       <main className="flex-1 overflow-y-auto">
@@ -131,20 +147,20 @@ export default function App() {
           ) : (
             <div className="flex flex-col gap-5">
               {msgs.map((m, i) => <Message key={i} m={m} />)}
-              {live && <LiveTurn live={live} elapsed={elapsed} />}
+              {live && <LiveTurn live={live} elapsed={elapsed} onDecide={decide} />}
             </div>
           )}
           <div ref={endRef} className="h-4" />
         </div>
       </main>
 
-      <Composer taRef={taRef} input={input} setInput={setInput} busy={busy} model={model} tools={tools}
+      <Composer taRef={taRef} input={input} setInput={setInput} busy={busy} model={model} tools={tools} autoRun={autoRun}
         onSend={() => send(input)} onStop={() => abortRef.current?.abort()} />
     </div>
   );
 }
 
-function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, setTools }) {
+function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, setTools, autoRun, setAutoRun }) {
   const status = info.model_ready === true ? ["Model ready", "bg-emerald-500"]
     : info.model_ready === false ? ["Model server not reachable", "bg-amber-500 animate-pulse"] : ["App offline", "bg-rose-500"];
   return (
@@ -186,11 +202,20 @@ function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, 
                 : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"}`}>{l}</button>
           ))}
         </div>
-        <button onClick={() => setTools(!tools)} disabled={busy} title="Let the model create, edit and move files in the workspace"
+        {tools && (
+          <button onClick={() => setAutoRun(!autoRun)} disabled={busy}
+            title={autoRun ? "Turbo is on: commands run without asking. Click to ask before each command again." : "Turbo mode: run commands without asking for permission each time."}
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${autoRun
+              ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+              : "border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-900"}`}>
+            <Zap size={13} fill={autoRun ? "currentColor" : "none"} /> Turbo {autoRun ? "on" : "off"}
+          </button>
+        )}
+        <button onClick={() => setTools(!tools)} disabled={busy} title="Let the model work with files and run commands in the workspace"
           className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${tools
             ? "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300"
             : "border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-800 dark:hover:bg-zinc-900"}`}>
-          <Wrench size={13} /> File tools {tools ? "on" : "off"}
+          <Wrench size={13} /> Tools {tools ? "on" : "off"}
         </button>
         <button onClick={onNew} disabled={busy}
           className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-900">
@@ -210,9 +235,9 @@ function Empty({ onPick, workspace, tools, info }) {
       <h1 className="text-2xl font-semibold tracking-tight">What can I help with?</h1>
       <p className="mt-2 max-w-md text-sm text-zinc-500">
         Running on your own computer.{" "}
-        {tools ? <>Ask me to create or edit files and folders and I'll do it inside{" "}
+        {tools ? <>Ask me to create or edit files, or run commands like npm install, inside{" "}
           <span className="font-mono text-zinc-700 dark:text-zinc-300">{(workspace || "the workspace").replace(/^\/Users\/[^/]+/, "~")}</span>.</>
-          : "File tools are off."}
+          : "Tools are off."}
         {info.model_ready === false && (
           <span className="mt-3 block rounded-lg bg-amber-50 px-3 py-2 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
             Can't reach a model server at <span className="font-mono">{info.backend}</span>. Start Ollama, LM Studio, llama.cpp or another OpenAI-compatible server, or pass <span className="font-mono">--backend</span>.
@@ -257,7 +282,8 @@ function Message({ m }) {
   );
 }
 
-function LiveTurn({ live, elapsed }) {
+function LiveTurn({ live, elapsed, onDecide }) {
+  if (live.approval) return <ApprovalCard ev={live.approval} onDecide={onDecide} />;
   const [thinkTag, body] = splitThink(live.content || "");
   const reasoning = live.reasoning || thinkTag;
   const writing = body.trim().length > 0;
@@ -274,6 +300,30 @@ function LiveTurn({ live, elapsed }) {
           {live.status || (reasoning ? "Thinking" : "Reading your message")} · {elapsed}s
         </div>
       )}
+    </div>
+  );
+}
+
+function ApprovalCard({ ev, onDecide }) {
+  const a = ev.args || {};
+  return (
+    <div className="pl-11">
+      <div className="overflow-hidden rounded-xl border border-amber-300 bg-amber-50/60 text-sm shadow-sm dark:border-amber-800/70 dark:bg-amber-950/30">
+        <div className="flex items-center gap-2 px-3 pt-3 font-medium text-amber-900 dark:text-amber-200">
+          <Terminal size={15} /> Run this command{a.background ? " in the background" : ""}?
+          <span className="ml-auto font-mono text-xs font-normal text-amber-700/80 dark:text-amber-400/80">in {a.cwd || "."}</span>
+        </div>
+        <pre className="mx-3 my-2.5 overflow-x-auto whitespace-pre-wrap rounded-lg bg-zinc-900 px-3 py-2 font-mono text-[13px] text-zinc-100">$ {a.command}</pre>
+        <div className="flex flex-wrap items-center gap-2 border-t border-amber-200/70 px-3 py-2.5 dark:border-amber-900/50">
+          <button onClick={() => onDecide(true)} autoFocus
+            className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500">Allow</button>
+          <button onClick={() => onDecide(true, true)}
+            className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800">Turn on Turbo</button>
+          <button onClick={() => onDecide(false)}
+            className="rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800">Deny</button>
+          <span className="ml-auto text-[11px] text-amber-800/70 dark:text-amber-400/70">Runs on your Mac with your permissions</span>
+        </div>
+      </div>
     </div>
   );
 }
@@ -322,7 +372,7 @@ function ToolCard({ m }) {
   const Icon = meta.icon;
   const ok = m._ok ?? !String(m.content).startsWith("Error");
   const a = m._args || {};
-  const target = a.path || (a.source && `${a.source} → ${a.destination}`) || "";
+  const target = a.command || a.path || a.id || (a.source && `${a.source} → ${a.destination}`) || "";
   const detail = m._name === "write_file" ? a.content : m._name === "edit_file" ? `- ${a.old_text}\n+ ${a.new_text}` : m.content;
   return (
     <div className="pl-11">
@@ -332,7 +382,7 @@ function ToolCard({ m }) {
           <span className={`grid h-6 w-6 place-items-center rounded-md ${ok
             ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400"
             : "bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400"}`}><Icon size={14} /></span>
-          <span className="font-medium">{ok ? meta.label : "Couldn't " + meta.label.toLowerCase()}</span>
+          <span className="shrink-0 font-medium">{ok ? meta.label : (meta.fail || "Failed")}</span>
           <span className="truncate font-mono text-xs text-zinc-500">{target}</span>
           <span className="flex-1" />
           {ok ? <Check size={14} className="text-emerald-500" /> : <X size={14} className="text-rose-500" />}
@@ -348,7 +398,7 @@ function ToolCard({ m }) {
   );
 }
 
-function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools }) {
+function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, autoRun }) {
   useEffect(() => {
     const t = taRef.current; if (!t) return;
     t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px";
@@ -375,7 +425,7 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools }
           )}
         </div>
         <p className="mt-2 text-center text-[11px] text-zinc-400">
-          {tools ? "Runs locally · can create, edit and move files in the workspace · cannot delete anything" : "Runs locally · file tools off"}
+          {tools ? (autoRun ? "Turbo on · runs commands without asking · edits files in the workspace" : "Runs locally · edits files in the workspace · asks before running commands") : "Runs locally · tools off"}
         </p>
       </div>
     </div>

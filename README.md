@@ -1,13 +1,15 @@
 # Open Model Chat
 
-A clean, local chat app for **any open-source model**, with tools that let the model **create, edit and move files and folders** when you ask it to.
+A clean, local chat app for **any open-source model**, with tools that let the model **create, edit and move files and folders**, and **run commands** like `npm install`, when you ask it to.
 
 It works with any server that speaks the OpenAI chat API, so you can use it with whatever you already run: Ollama, LM Studio, llama.cpp, MLX, vLLM, LookAtMyQuant and others. Everything stays on your machine.
 
 - **Streaming chat** with Markdown, code blocks and tables
 - **Model menu** filled from whatever your server has loaded
 - **File tools:** list, read, create folder, write, edit, rename/move, each shown as a card you can expand
-- **Sandboxed:** the model can only touch one workspace folder, and there is **no delete tool**
+- **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
+- **⚡ Turbo mode:** one click to let commands run without asking
+- **Sandboxed file tools:** they only touch one workspace folder, and there is **no delete tool**
 - **Thinking control** (Default / Fast / Balanced / Deep) for reasoning models that support it
 - **Light and dark mode**, with chat history saved in your browser
 - **Tiny backend:** one Python file using only the standard library, plus a React + Tailwind UI
@@ -53,7 +55,7 @@ By default it connects to Ollama at `http://127.0.0.1:11434/v1`, and the model c
 
 ## Backends
 
-Any server with `/v1/models` and streaming `/v1/chat/completions` works. File tools need a model and server that support **tool calling** (function calling). Without that, turn **File tools** off in the header and use it as a plain chat.
+Any server with `/v1/models` and streaming `/v1/chat/completions` works. File tools need a model and server that support **tool calling** (function calling). Without that, turn **Tools** off in the header and use it as a plain chat.
 
 | Server | Start it | `--backend` |
 | --- | --- | --- |
@@ -66,11 +68,13 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 
 Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral and similar instruction-tuned models handle it well; small or heavily quantized models slip more often. When a tool call is malformed or rejected, the app shows it as a failed card and nothing changes on disk.
 
-## How the file tools stay safe
+## How the tools stay safe
 
 - Every path is resolved and checked against the workspace folder. Anything outside it, including `../` tricks, absolute paths and symlinks pointing out, is refused.
 - There is no delete tool. `write_file` can overwrite a file, and `rename_or_move` refuses to replace an existing target.
 - The system prompt tells the model to use tools only when you ask, and to read a file before editing it.
+- **Commands** start inside the workspace, and by default each one waits for you to click **Allow** in the chat. A command can still reach outside the workspace (it runs with your user's permissions), so read it before allowing it.
+- **Turbo mode** skips that prompt. Only turn it on when you trust the model and are watching what it does. Background commands are stopped when the app exits.
 - The server binds to `127.0.0.1` only and rejects requests from other sites (checks on the `Host` and `Origin` headers), so web pages you visit can't drive it.
 
 Still: point `--workspace` at a folder you're comfortable letting a model write to, and keep backups of anything important.
@@ -83,7 +87,7 @@ cd web && npm install && npm run dev                  # UI with hot reload on :5
 ```
 
 ```
-app.py          backend: tool loop, file tools, streaming proxy, serves web/dist
+app.py          backend: tool loop, file and command tools, approvals, streaming proxy, serves web/dist
 run.sh          builds the UI on first run, then starts app.py
 web/src/App.jsx the React UI
 ```

@@ -3,16 +3,23 @@
 
 Works with any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, MLX, vLLM,
 LookAtMyQuant, ...). This app runs the tool loop itself and executes file actions
-inside one workspace folder. It has no delete tool, on purpose.
+inside one workspace folder. It has no delete tool, on purpose. Shell commands run in
+the workspace only after the user clicks Allow in the UI (or turns on auto-run).
 
 Python 3.9+ standard library only.
 """
 import argparse
+import atexit
 import json
 import os
 import shutil
+import signal
+import subprocess
 import sys
+import tempfile
+import threading
 import time
+import uuid
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,8 +27,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DIST = (HERE / "web" / "dist").resolve()
-MAX_STEPS = 12
+MAX_STEPS = 25
 MAX_READ = 200_000
+CMD_TIMEOUT = 300      # seconds for a foreground command
+OUT_LIMIT = 8000       # characters of command output sent back to the model
+APPROVAL_WAIT = 600    # seconds to wait for the user to click Allow / Deny
+LOG_DIR = Path(tempfile.gettempdir()) / "open-model-chat"
+PROCS = {}             # background process id -> {"proc", "log", "command"}
+PENDING = {}           # approval id -> {"event", "allow"}
+COMMAND_TOOLS = {"run_command"}  # tools that need the user's approval
 
 # Set in main() from command-line flags / environment variables.
 CFG = {
@@ -73,17 +87,44 @@ TOOLS = [
             "source": {"type": "string", "description": "Current path relative to the workspace."},
             "destination": {"type": "string", "description": "New path relative to the workspace."}},
             "required": ["source", "destination"]}}},
+    {"type": "function", "function": {
+        "name": "run_command",
+        "description": "Run a shell command (zsh/bash) on the user's computer, inside the workspace. The user must approve each command. "
+                       "Use background=true for anything that keeps running, such as dev servers (npm run dev) or watchers; "
+                       "it returns an id and the first output. Foreground commands time out after 5 minutes.",
+        "parameters": {"type": "object", "properties": {
+            "command": {"type": "string", "description": "The command line to run, e.g. 'npm install'."},
+            "cwd": {"type": "string", "description": "Folder to run in, relative to the workspace. Default '.'."},
+            "background": {"type": "boolean", "description": "Run without waiting for it to finish (servers, watchers)."}},
+            "required": ["command"]}}},
+    {"type": "function", "function": {
+        "name": "command_output",
+        "description": "Get the latest output and status of a background command started with run_command.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string", "description": "The id run_command returned."}},
+            "required": ["id"]}}},
+    {"type": "function", "function": {
+        "name": "stop_command",
+        "description": "Stop a background command started with run_command.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string", "description": "The id run_command returned."}},
+            "required": ["id"]}}},
 ]
 
 
 def system_prompt() -> str:
     return f"""You are a helpful assistant running locally on the user's computer.
-You can work with files and folders using your tools, but ONLY when the user asks you to.
+You can work with files and folders, and run shell commands, using your tools, but ONLY when the user asks you to.
 All paths are relative to the workspace folder: {CFG['workspace']}
+Commands run on the user's Mac inside the workspace, after the user approves each one.
 Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
 - Before editing an existing file, read it first.
-- You cannot delete files or folders. If asked, say so.
+- write_file content must be the file's full text as a string (for JSON files, the JSON text).
+- To run an app: install dependencies with a normal command (e.g. npm install), then start servers or watchers
+  with run_command background=true, check command_output, and tell the user the URL to open.
+- Never use commands to delete files or folders, or to change anything outside the workspace, unless the user explicitly asks.
+- If the user declines a command, do not retry it; ask what they would like instead.
 - After using tools, briefly tell the user what you did."""
 
 
@@ -137,6 +178,10 @@ def run_tool(name: str, args: dict) -> str:
     if name == "write_file":
         p = safe_path(args.get("path"))
         content = args.get("content")
+        if isinstance(content, (dict, list)):  # models often send JSON files as objects
+            content = json.dumps(content, indent=2, ensure_ascii=False) + "\n"
+        elif isinstance(content, (int, float, bool)):
+            content = str(content)
         if not isinstance(content, str):
             raise ToolError("content must be text")
         if p.is_dir():
@@ -169,7 +214,95 @@ def run_tool(name: str, args: dict) -> str:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
         return f"moved {show(src)} -> {show(dst)}"
+    if name == "run_command":
+        return run_command(args)
+    if name == "command_output":
+        pr = get_proc(args.get("id"))
+        state = "still running" if pr["proc"].poll() is None else f"exited with code {pr['proc'].returncode}"
+        return f"{pr['command']!r}: {state}\n{clip(read_log(pr['log'])) or '(no output yet)'}"
+    if name == "stop_command":
+        pr = get_proc(args.get("id"))
+        if pr["proc"].poll() is not None:
+            return f"already exited with code {pr['proc'].returncode}"
+        kill_tree(pr["proc"])
+        return f"stopped {pr['command']!r}"
     raise ToolError(f"unknown tool {name}")
+
+
+# ---------------------------------------------------------------- shell commands
+
+def clip(text: str) -> str:
+    text = text.strip()
+    return text if len(text) <= OUT_LIMIT else "...(earlier output cut)...\n" + text[-OUT_LIMIT:]
+
+
+def read_log(path: Path) -> str:
+    try:
+        return path.read_bytes()[-200_000:].decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def kill_tree(proc, sig=signal.SIGTERM):
+    try:
+        os.killpg(proc.pid, sig)
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def get_proc(pid):
+    pr = PROCS.get(str(pid or "").strip())
+    if not pr:
+        raise ToolError(f"no background command with id {pid!r}; ids: {', '.join(PROCS) or 'none'}")
+    return pr
+
+
+def run_command(args: dict) -> str:
+    cmd = args.get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        raise ToolError("command is required")
+    cwd = safe_path(args.get("cwd") or ".")
+    if not cwd.is_dir():
+        raise ToolError(f"{show(cwd)} is not a folder")
+    env = {**os.environ, "NO_COLOR": "1", "FORCE_COLOR": "0"}
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    if args.get("background") in (True, "true", "True", 1):
+        LOG_DIR.mkdir(exist_ok=True)
+        pid = uuid.uuid4().hex[:6]
+        log = LOG_DIR / f"{pid}.log"
+        with open(log, "wb") as f:
+            proc = subprocess.Popen([shell, "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=f,
+                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)
+        PROCS[pid] = {"proc": proc, "log": log, "command": cmd}
+        for _ in range(16):  # give servers a few seconds to print their URL
+            time.sleep(0.5)
+            if proc.poll() is not None or "http" in read_log(log):
+                break
+        state = "still running" if proc.poll() is None else f"exited with code {proc.returncode}"
+        return f"started in background, id {pid} ({state}). Output so far:\n{clip(read_log(log)) or '(none yet)'}"
+    proc = subprocess.Popen([shell, "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=True, env=env)
+    try:
+        out, _ = proc.communicate(timeout=CMD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc, signal.SIGKILL)
+        out, _ = proc.communicate()
+        raise ToolError(f"timed out after {CMD_TIMEOUT}s and was stopped. Use background=true for servers.\n"
+                        + clip(out.decode("utf-8", "replace")))
+    text = clip(out.decode("utf-8", "replace")) or "(no output)"
+    if proc.returncode:
+        raise ToolError(f"exit code {proc.returncode}\n{text}")
+    return f"exit code 0\n{text}"
+
+
+@atexit.register
+def _stop_background():
+    for pr in PROCS.values():
+        if pr["proc"].poll() is None:
+            kill_tree(pr["proc"])
 
 
 # ---------------------------------------------------------------- model backend
@@ -289,6 +422,21 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _approved(self, emit, name, args) -> bool:
+        """Ask the browser for Allow / Deny and wait for the click."""
+        aid = uuid.uuid4().hex
+        PENDING[aid] = {"event": threading.Event(), "allow": False}
+        try:
+            emit("approve", id=aid, name=name, args=args if isinstance(args, dict) else {})
+            for i in range(APPROVAL_WAIT):
+                if PENDING[aid]["event"].wait(1):
+                    return PENDING[aid]["allow"]
+                if i % 10 == 9:
+                    emit("ping")  # raises ClientGone if the page was closed or Stop pressed
+            return False
+        finally:
+            PENDING.pop(aid, None)
+
     def do_GET(self):
         if not self._local_only():
             return
@@ -313,6 +461,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._local_only():
             return
+        if self.path == "/api/approve":
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                pend = PENDING[req["id"]]
+            except Exception:
+                return self._json({"ok": False}, 404)
+            pend["allow"] = bool(req.get("allow"))
+            pend["event"].set()
+            return self._json({"ok": True})
         if self.path != "/api/chat":
             return self._send(404, "text/plain", b"not found")
         try:
@@ -321,6 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             model = req.get("model") or CFG["model"]
             effort = req.get("effort") or "default"
             use_tools = req.get("tools", True)
+            auto_run = bool(req.get("auto_run", False))
         except Exception:
             return self._send(400, "text/plain", b"bad request")
 
@@ -356,6 +514,8 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         raw = fn.get("arguments") or "{}"
                         args = json.loads(raw) if isinstance(raw, str) else raw
+                        if name in COMMAND_TOOLS and not auto_run and not self._approved(emit, name, args):
+                            raise ToolError("the user declined to run this command")
                         result, ok = run_tool(name, args), True
                     except ToolError as e:
                         result, ok = f"Error: {e}", False
@@ -395,6 +555,7 @@ def main():
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
                workspace=Path(a.workspace).expanduser().resolve())
     CFG["workspace"].mkdir(parents=True, exist_ok=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}", flush=True)
     try:
