@@ -12,6 +12,7 @@ import argparse
 import atexit
 import base64
 import hmac
+import itertools
 import json
 import os
 import shutil
@@ -29,7 +30,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DIST = (HERE / "web" / "dist").resolve()
-MAX_STEPS = 25
 MAX_READ = 200_000
 CMD_TIMEOUT = 300      # seconds for a foreground command
 OUT_LIMIT = 8000       # characters of command output sent back to the model
@@ -52,6 +52,7 @@ CFG = {
     "password": "",      # when set: HTTP Basic auth required, any host allowed (for sharing over a tunnel)
     "commands": True,    # False: no run_command / command_output / stop_command tools
     "full_access": False,  # True: file tools may use any path on this computer (local use only)
+    "max_steps": 200,    # tool steps per message; 0 = no limit (the Stop button still works)
     "max_upload": 50 * 1024 ** 3,  # bytes per uploaded file (set with --max-upload-gb)
 }
 
@@ -675,7 +676,7 @@ class Handler(BaseHTTPRequestHandler):
                 models = list_models()
                 model = models[0] if models else ""
             retried = warned_full = False
-            for _ in range(MAX_STEPS):
+            for _ in (range(CFG["max_steps"]) if CFG["max_steps"] > 0 else itertools.count()):
                 emit("step")
                 try:
                     asst, reasoning, usage = call_model(model, messages, effort, use_tools, lambda k, t: emit(k, text=t))
@@ -722,7 +723,8 @@ class Handler(BaseHTTPRequestHandler):
                     messages.append(tmsg)
                     emit("tool", name=name, args=args if isinstance(args, dict) else {}, result=result, ok=ok, message=tmsg)
             else:
-                emit("error", text=f"Stopped after {MAX_STEPS} tool steps.")
+                emit("error", text=f"Stopped after {CFG['max_steps']} tool steps. Say \"continue\" to let it keep going "
+                     "(or start the app with --max-steps 0 for no limit).")
             emit("done")
         except ClientGone:
             return  # browser closed or Stop pressed; closing the model stream stops generation
@@ -753,6 +755,8 @@ def main():
     ap.add_argument("--full-access", action="store_true", default=env("OMC_FULL_ACCESS", "") == "1",
                     help="let the file tools read and write anywhere on this computer, not just the workspace "
                          "(local use only; refused together with --password)")
+    ap.add_argument("--max-steps", type=int, default=int(env("OMC_MAX_STEPS", "200")),
+                    help="most tool steps the model may take for one message (default 200; 0 = no limit)")
     ap.add_argument("--max-upload-gb", type=float, default=float(env("OMC_MAX_UPLOAD_GB", "50")),
                     help="largest file you can upload, in GB (default 50; capped at 100 MB in --password mode)")
     ap.add_argument("--no-commands", action="store_true", default=env("OMC_NO_COMMANDS", "") == "1",
@@ -761,7 +765,8 @@ def main():
 
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
                workspace=Path(a.workspace).expanduser().resolve(), password=a.password, commands=not a.no_commands,
-               full_access=a.full_access, max_upload=int(a.max_upload_gb * 1024 ** 3))
+               full_access=a.full_access, max_upload=int(a.max_upload_gb * 1024 ** 3),
+               max_steps=max(0, a.max_steps))
     if CFG["full_access"] and CFG["password"]:
         sys.exit("--full-access can't be combined with --password: never give a shared copy access to the whole computer.")
     CFG["workspace"].mkdir(parents=True, exist_ok=True)

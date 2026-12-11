@@ -57,6 +57,7 @@ By default it connects to Ollama at `http://127.0.0.1:11434/v1`, and the model c
 | `--port` | `OMC_PORT` | `8765` | UI port (always bound to `127.0.0.1`) |
 | `--password` | `OMC_PASSWORD` | none | Require this password (HTTP Basic auth, any username). For sharing through a tunnel |
 | `--no-commands` | `OMC_NO_COMMANDS=1` | off | Turn off the command tools; the model can only work with files |
+| `--max-steps` | `OMC_MAX_STEPS` | `200` | Most tool steps the model may take for one message (`0` = no limit; Stop always works) |
 | `--max-upload-gb` | `OMC_MAX_UPLOAD_GB` | `50` | Largest upload in GB (capped at 100 MB in `--password` mode) |
 | `--full-access` | `OMC_FULL_ACCESS=1` | off | File tools may read and write anywhere on this computer, not just the workspace. Refused together with `--password` |
 
