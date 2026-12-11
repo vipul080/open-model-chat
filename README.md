@@ -6,7 +6,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 
 - **Streaming chat** with Markdown, code blocks and tables
 - **Model menu** filled from whatever your server has loaded
-- **File uploads:** attach with the paperclip, drag and drop, or paste; files land in `uploads/` in the workspace (25 MB max each, never overwritten)
+- **File uploads:** attach with the paperclip, drag and drop, or paste; files stream to `uploads/` in the workspace with a progress bar (up to 50 GB each by default, never overwritten)
 - **File tools:** list, read, create folder, write, append, edit, rename/move, each shown as a card you can expand
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
 - **⚡ Turbo mode:** one click to let commands run without asking
@@ -57,6 +57,7 @@ By default it connects to Ollama at `http://127.0.0.1:11434/v1`, and the model c
 | `--port` | `OMC_PORT` | `8765` | UI port (always bound to `127.0.0.1`) |
 | `--password` | `OMC_PASSWORD` | none | Require this password (HTTP Basic auth, any username). For sharing through a tunnel |
 | `--no-commands` | `OMC_NO_COMMANDS=1` | off | Turn off the command tools; the model can only work with files |
+| `--max-upload-gb` | `OMC_MAX_UPLOAD_GB` | `50` | Largest upload in GB (capped at 100 MB in `--password` mode) |
 | `--full-access` | `OMC_FULL_ACCESS=1` | off | File tools may read and write anywhere on this computer, not just the workspace. Refused together with `--password` |
 
 ## Backends
@@ -78,7 +79,7 @@ Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral a
 
 ## How the tools stay safe
 
-- Uploads keep only the file's own name (no folders), go into `uploads/`, never overwrite, and hidden names like `.env` are refused.
+- Uploads keep only the file's own name (no folders), go into `uploads/`, never overwrite, and hidden names like `.env` are refused. They are streamed to a temporary file and only renamed into place when complete, so a cancelled upload leaves nothing behind; an upload that would leave less than 1 GB of disk free is refused. The model reads at most 200 KB of a file at a time, so for very large files ask it to use commands (`head`, `grep`, a script).
 - Every path is resolved and checked against the workspace folder. Anything outside it, including `../` tricks, absolute paths and symlinks pointing out, is refused.
 - There is no delete tool. `write_file` can overwrite a file, and `rename_or_move` refuses to replace an existing target.
 - The system prompt tells the model to use tools only when you ask, and to read a file before editing it.

@@ -33,7 +33,8 @@ MAX_STEPS = 25
 MAX_READ = 200_000
 CMD_TIMEOUT = 300      # seconds for a foreground command
 OUT_LIMIT = 8000       # characters of command output sent back to the model
-MAX_UPLOAD = 25 * 1024 * 1024  # bytes per uploaded file
+UPLOAD_CHUNK = 4 * 1024 * 1024  # uploads are streamed to disk in pieces of this size
+SHARED_MAX_UPLOAD = 100 * 1024 * 1024  # cap in password (shared) mode; quick tunnels cap requests near this anyway
 UPLOAD_DIR = "uploads"         # uploads go here inside the workspace
 APPROVAL_WAIT = 600    # seconds to wait for the user to click Allow / Deny
 LOG_DIR = Path(tempfile.gettempdir()) / "open-model-chat"
@@ -51,6 +52,7 @@ CFG = {
     "password": "",      # when set: HTTP Basic auth required, any host allowed (for sharing over a tunnel)
     "commands": True,    # False: no run_command / command_output / stop_command tools
     "full_access": False,  # True: file tools may use any path on this computer (local use only)
+    "max_upload": 50 * 1024 ** 3,  # bytes per uploaded file (set with --max-upload-gb)
 }
 
 TOOLS = [
@@ -144,7 +146,7 @@ Rules:
 - write_file content must be the file's full text as a string (for JSON files, the JSON text).
 - For files longer than about 150 lines, write them in parts: write_file with the first part, then append_file for the rest.
 - You cannot delete files or folders. If asked, say so.
-- Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them.
+- Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them. read_file only returns the first 200 KB, so for big files read the start, or (if you can run commands) use head, tail, grep or a script.
 - After using tools, briefly tell the user what you did."""
     if CFG["full_access"]:
         where = (f"You have FULL ACCESS to this Mac: file tools accept any path. Relative paths start in the workspace "
@@ -165,7 +167,7 @@ Rules:
 - Never use commands to delete files or folders unless the user explicitly asks{"." if CFG["full_access"] else ", and never change anything outside the workspace unless the user explicitly asks."}
 - Never open or read the user's chat histories, browser data, passwords, keys or other private files unless the user explicitly asks.
 - If the user declines a command, do not retry it; ask what they would like instead.
-- Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them.
+- Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them. read_file only returns the first 200 KB, so for big files read the start, or (if you can run commands) use head, tail, grep or a script.
 - After using tools, briefly tell the user what you did."""
 
 
@@ -316,6 +318,13 @@ def run_tool(name: str, args: dict) -> str:
 
 
 # ---------------------------------------------------------------- shell commands
+
+def fmt_bytes(n: int) -> str:
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+
 
 def clip(text: str) -> str:
     text = text.strip()
@@ -545,37 +554,58 @@ class Handler(BaseHTTPRequestHandler):
             PENDING.pop(aid, None)
 
     def _upload(self):
-        """Save one file into <workspace>/uploads. Body: {"name": str, "data": base64}. Never overwrites."""
-        length = int(self.headers.get("Content-Length", 0))
-        if length > MAX_UPLOAD * 4 // 3 + 4096:
-            return self._json({"error": f"file too large (max {MAX_UPLOAD // 1048576} MB)"}, 413)
+        """Stream one file into <workspace>/uploads. POST /api/upload?name=<file name>, raw bytes as the body.
+        Written to a temporary .part file first, so a cancelled upload leaves nothing behind. Never overwrites."""
+        from urllib.parse import parse_qs, urlsplit
+        name = Path((parse_qs(urlsplit(self.path).query).get("name") or [""])[0]).name.strip()  # no folders
         try:
-            req = json.loads(self.rfile.read(length))
-            name = Path(str(req.get("name") or "")).name.strip()  # drop any folders from the name
-            data = base64.b64decode(req.get("data") or "", validate=True)
-        except Exception:
-            return self._json({"error": "bad upload"}, 400)
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self._json({"error": "missing file size"}, 411)
+        limit = min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]
         if not name or name in (".", "..") or name.startswith("."):
             return self._json({"error": "bad file name"}, 400)
-        if len(data) > MAX_UPLOAD:
-            return self._json({"error": f"file too large (max {MAX_UPLOAD // 1048576} MB)"}, 413)
+        if length > limit:
+            return self._json({"error": f"file too large (max {fmt_bytes(limit)})"}, 413)
         try:
             folder = safe_path(UPLOAD_DIR)
             folder.mkdir(parents=True, exist_ok=True)
-            stem, suffix, n = Path(name).stem, Path(name).suffix, 1
-            target = safe_path(f"{UPLOAD_DIR}/{name}")
-            while target.exists():
-                n += 1
-                target = safe_path(f"{UPLOAD_DIR}/{stem} ({n}){suffix}")
-            target.write_bytes(data)
         except ToolError as e:
             return self._json({"error": str(e)}, 400)
+        free = shutil.disk_usage(folder).free
+        if length > free - 1024 ** 3:  # keep at least 1 GB free
+            return self._json({"error": f"not enough disk space ({fmt_bytes(free)} free)"}, 507)
+        part = folder / f".upload-{uuid.uuid4().hex}.part"
+        head, got = b"", 0
         try:
-            data.decode("utf-8")
-            is_text = True
-        except UnicodeDecodeError:
-            is_text = False
-        return self._json({"path": show(target), "size": len(data), "text": is_text})
+            with open(part, "wb") as f:
+                while got < length:
+                    chunk = self.rfile.read(min(UPLOAD_CHUNK, length - got))
+                    if not chunk:
+                        raise ConnectionError("upload interrupted")
+                    if len(head) < 65536:
+                        head += chunk[:65536 - len(head)]
+                    f.write(chunk)
+                    got += len(chunk)
+            stem, suffix, n = Path(name).stem, Path(name).suffix, 1
+            target = folder / name
+            while target.exists():
+                n += 1
+                target = folder / f"{stem} ({n}){suffix}"
+            os.rename(part, target)
+        except Exception as e:
+            part.unlink(missing_ok=True)
+            try:
+                return self._json({"error": f"upload failed: {e}"}, 500)
+            except OSError:
+                return
+        is_text = b"\0" not in head
+        if is_text:
+            try:
+                head.decode("utf-8")
+            except UnicodeDecodeError as e:
+                is_text = e.start >= len(head) - 3 and got > len(head)  # only a character cut at the sample's end
+        return self._json({"path": show(target), "size": got, "text": is_text})
 
     def do_GET(self):
         if not self._local_only():
@@ -589,7 +619,8 @@ class Handler(BaseHTTPRequestHandler):
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "commands": CFG["commands"],
-                               "shared": bool(CFG["password"]), "full_access": CFG["full_access"]})
+                               "shared": bool(CFG["password"]), "full_access": CFG["full_access"],
+                               "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
         if DIST not in f.parents or not f.is_file():
@@ -603,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._local_only():
             return
-        if self.path == "/api/upload":
+        if self.path.split("?")[0] == "/api/upload":
             return self._upload()
         if self.path == "/api/approve":
             try:
@@ -722,13 +753,15 @@ def main():
     ap.add_argument("--full-access", action="store_true", default=env("OMC_FULL_ACCESS", "") == "1",
                     help="let the file tools read and write anywhere on this computer, not just the workspace "
                          "(local use only; refused together with --password)")
+    ap.add_argument("--max-upload-gb", type=float, default=float(env("OMC_MAX_UPLOAD_GB", "50")),
+                    help="largest file you can upload, in GB (default 50; capped at 100 MB in --password mode)")
     ap.add_argument("--no-commands", action="store_true", default=env("OMC_NO_COMMANDS", "") == "1",
                     help="turn off the run_command tools (file tools only)")
     a = ap.parse_args()
 
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
                workspace=Path(a.workspace).expanduser().resolve(), password=a.password, commands=not a.no_commands,
-               full_access=a.full_access)
+               full_access=a.full_access, max_upload=int(a.max_upload_gb * 1024 ** 3))
     if CFG["full_access"] and CFG["password"]:
         sys.exit("--full-access can't be combined with --password: never give a shared copy access to the whole computer.")
     CFG["workspace"].mkdir(parents=True, exist_ok=True)

@@ -35,16 +35,26 @@ function splitThink(c = "") {
 }
 const apiOnly = (msgs) =>
   msgs.filter((m) => m.role !== "error").map(({ _reasoning, _name, _args, _ok, _usage, _files, _text, ...m }) => m);
-const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
-const MAX_FILE = 25 * 1024 * 1024;
+const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
+  : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 const INLINE_MAX = 100 * 1024; // with tools off, small text files are pasted into the message
 
-function readAsBase64(file) {
+// Streams the file as the raw request body, reporting progress (0-100).
+function uploadFile(file, onProgress, xhrs, id) {
   return new Promise((ok, fail) => {
-    const r = new FileReader();
-    r.onload = () => ok(String(r.result).split(",")[1] || "");
-    r.onerror = () => fail(r.error);
-    r.readAsDataURL(file);
+    const x = new XMLHttpRequest();
+    xhrs.current[id] = x;
+    x.open("POST", "/api/upload?name=" + encodeURIComponent(file.name));
+    x.setRequestHeader("Content-Type", "application/octet-stream");
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.floor((e.loaded / e.total) * 100)); };
+    x.onload = () => {
+      delete xhrs.current[id];
+      let j = {}; try { j = JSON.parse(x.responseText); } catch {}
+      x.status >= 200 && x.status < 300 ? ok(j) : fail(new Error(j.error || `HTTP ${x.status}`));
+    };
+    x.onerror = () => { delete xhrs.current[id]; fail(new Error("connection lost")); };
+    x.onabort = () => { delete xhrs.current[id]; fail(new Error("cancelled")); };
+    x.send(file);
   });
 }
 
@@ -98,21 +108,20 @@ export default function App() {
   const [files, setFiles] = useState([]); // attachments for the next message
   const [dragging, setDragging] = useState(false);
   const uploading = files.some((f) => f.status === "uploading");
+  const xhrs = useRef({});
 
   async function addFiles(list) {
     for (const file of Array.from(list || [])) {
       const id = Math.random().toString(36).slice(2);
-      if (file.size > MAX_FILE) {
-        setFiles((fs) => [...fs, { id, name: file.name, size: file.size, status: "error", error: "over 25 MB" }]);
+      const max = info.max_upload || 50 * 1073741824;
+      if (file.size > max) {
+        setFiles((fs) => [...fs, { id, name: file.name, size: file.size, status: "error", error: `over ${fmtSize(max)}` }]);
         continue;
       }
-      setFiles((fs) => [...fs, { id, name: file.name, size: file.size, status: "uploading" }]);
+      setFiles((fs) => [...fs, { id, name: file.name, size: file.size, status: "uploading", pct: 0 }]);
       try {
         const inline = file.size <= INLINE_MAX ? await file.text().catch(() => null) : null;
-        const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: file.name, data: await readAsBase64(file) }) });
-        const j = await r.json();
-        if (!r.ok) throw new Error(j.error || r.status);
+        const j = await uploadFile(file, (pct) => setFiles((fs) => fs.map((f) => f.id === id ? { ...f, pct } : f)), xhrs, id);
         setFiles((fs) => fs.map((f) => f.id === id ? { ...f, status: "done", path: j.path, text: j.text, inline: j.text ? inline : null } : f));
       } catch (e) {
         setFiles((fs) => fs.map((f) => f.id === id ? { ...f, status: "error", error: String(e.message || e) } : f));
@@ -222,7 +231,7 @@ export default function App() {
       </main>
 
       <Composer taRef={taRef} input={input} setInput={setInput} busy={busy} model={model} tools={tools} autoRun={autoRun} commands={commands}
-        full={!!info.full_access} files={files} onAddFiles={addFiles} onRemoveFile={(id) => setFiles((fs) => fs.filter((f) => f.id !== id))} uploading={uploading}
+        full={!!info.full_access} files={files} onAddFiles={addFiles} onRemoveFile={(id) => { xhrs.current[id]?.abort(); setFiles((fs) => fs.filter((f) => f.id !== id)); }} uploading={uploading}
         onSend={() => send(input)} onStop={() => abortRef.current?.abort()} />
     </div>
   );
@@ -501,12 +510,13 @@ function Composer({ taRef, input, setInput, busy, onSend, onStop, model, tools, 
           <div className="flex flex-wrap gap-1.5 px-1 pb-2">
             {files.map((f) => (
               <span key={f.id} title={f.error || f.path || f.name}
-                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${f.status === "error"
+                className={`relative flex items-center gap-1.5 overflow-hidden rounded-lg border px-2.5 py-1 text-xs ${f.status === "error"
                   ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
                   : "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>
+                {f.status === "uploading" && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-indigo-500 transition-all" style={{ width: `${f.pct || 0}%` }} />}
                 {f.status === "uploading" ? <Loader2 size={12} className="animate-spin" /> : f.status === "error" ? <AlertTriangle size={12} /> : <FileText size={12} className="text-indigo-500" />}
                 <span className="max-w-[180px] truncate">{f.name}</span>
-                <span className="text-zinc-400">{f.status === "error" ? f.error : fmtSize(f.size)}</span>
+                <span className="text-zinc-400">{f.status === "error" ? f.error : f.status === "uploading" ? `${f.pct || 0}% of ${fmtSize(f.size)}` : fmtSize(f.size)}</span>
                 <button onClick={() => onRemoveFile(f.id)} title="Remove" className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-700"><X size={11} /></button>
               </span>
             ))}
