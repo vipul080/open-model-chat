@@ -4,8 +4,9 @@ import remarkGfm from "remark-gfm";
 import {
   ArrowUp, Square, Plus, FolderOpen, FolderPlus, FilePlus2, FilePen, FileText,
   MoveRight, ListTree, ChevronRight, Check, X, Sparkles, Brain, Cpu, AlertTriangle, Wrench, ChevronDown,
-  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload, HardDrive, NotebookPen, Copy,
+  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload, HardDrive, NotebookPen, Copy, Download,
 } from "lucide-react";
+import { toFile, fromFile, toMarkdown, fileName, download } from "./transfer.js";
 
 const STORE = "omc-chat-v1";
 const PREFS = "omc-prefs-v1";
@@ -256,6 +257,37 @@ export default function App() {
     } catch {}
   }
 
+  // Move a chat between copies of the app: Export saves it as a file, Import opens one.
+  const [incoming, setIncoming] = useState(null); // {name, msgs, notes} waiting for an OK to replace the open chat
+  const [notice, setNotice] = useState("");
+  function exportChat(kind) {
+    if (kind === "md") download(fileName(msgs, "md"), toMarkdown({ msgs, notes }), "text/markdown");
+    else download(fileName(msgs, "json"), toFile({ msgs, notes, model }), "application/json");
+  }
+  async function pickImport(file) {
+    setNotice(""); setIncoming(null);
+    try {
+      if (file.size > 50 * 1048576) throw new Error("That file is too big to be a chat.");
+      const chat = { name: file.name, ...fromFile(await file.text()) };
+      if (msgs.length) setIncoming(chat); else await openChat(chat);
+    } catch (e) { setNotice(String(e.message || e)); }
+  }
+  async function openChat(chat) {
+    setIncoming(null);
+    try { localStorage.setItem(STORE, JSON.stringify(chat.msgs)); }
+    catch { return setNotice("That chat is too long for this browser to keep, so it wasn't opened."); }
+    const id = newId();
+    let warn = "";
+    if (chat.notes) {
+      try {
+        const r = await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat: id, notes: chat.notes }) });
+        if (!r.ok) throw new Error();
+      } catch { warn = "The chat was opened, but the model's notes couldn't be saved here."; }
+    }
+    setMsgs(chat.msgs); setNotes(warn ? "" : chat.notes); setChatId(id); setShowNotes(false); setNotice(warn);
+  }
+
   const empty = msgs.length === 0 && !live;
 
   return (
@@ -273,7 +305,29 @@ export default function App() {
       <Header info={info} effort={effort} setEffort={setEffort} busy={busy}
         model={model} setModel={setModel} tools={tools} setTools={setTools} autoRun={autoRun} setAutoRun={setAutoRun} commands={commands}
         notes={notes} showNotes={showNotes} setShowNotes={setShowNotes}
-        onNew={() => { if (!busy) { setMsgs([]); setChatId(newId()); setNotes(""); setShowNotes(false); } }} />
+        canExport={msgs.length > 0} onExport={exportChat} onImport={pickImport}
+        onNew={() => { if (!busy) { setNotice(""); setIncoming(null); setMsgs([]); setChatId(newId()); setNotes(""); setShowNotes(false); } }} />
+      {incoming && (
+        <div role="alertdialog" aria-label="Import chat" className="border-b border-indigo-200 bg-indigo-50/80 dark:border-indigo-900/60 dark:bg-indigo-950/40">
+          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-4 py-3 text-sm">
+            <span className="mr-auto min-w-0">Opening <b className="break-all">{incoming.name}</b> replaces the chat that's open now.</span>
+            <button disabled={busy} onClick={() => { exportChat("json"); openChat(incoming); }}
+              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40">Save this chat, then open</button>
+            <button disabled={busy} onClick={() => openChat(incoming)}
+              className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800">Replace it</button>
+            <button onClick={() => setIncoming(null)}
+              className="rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800">Cancel</button>
+          </div>
+        </div>
+      )}
+      {notice && (
+        <div role="alert" className="border-b border-rose-200 bg-rose-50 dark:border-rose-900/60 dark:bg-rose-950/40">
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-2.5 text-sm text-rose-700 dark:text-rose-300">
+            <AlertTriangle size={15} className="shrink-0" /> <span className="mr-auto">{notice}</span>
+            <button onClick={() => setNotice("")} aria-label="Close" className="rounded p-1 hover:bg-rose-100 dark:hover:bg-rose-900/40"><X size={14} /></button>
+          </div>
+        </div>
+      )}
       {showNotes && (
         <div className="border-b border-amber-200 bg-amber-50/70 dark:border-amber-900/50 dark:bg-amber-950/20">
           <div className="mx-auto max-h-72 w-full max-w-3xl overflow-y-auto px-4 py-3">
@@ -308,7 +362,7 @@ export default function App() {
   );
 }
 
-function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, setTools, autoRun, setAutoRun, commands, notes, showNotes, setShowNotes }) {
+function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, setTools, autoRun, setAutoRun, commands, notes, showNotes, setShowNotes, canExport, onExport, onImport }) {
   const status = info.model_ready === true ? ["Model ready", "bg-emerald-500"]
     : info.model_ready === false ? ["Model server not reachable", "bg-amber-500 animate-pulse"] : ["App offline", "bg-rose-500"];
   return (
@@ -377,12 +431,62 @@ function Header({ info, effort, setEffort, busy, onNew, model, setModel, tools, 
             : "border-zinc-200 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"}`}>
           <NotebookPen size={13} /> Notes{notes ? ` · ${notes.trim().split("\n").length}` : ""}
         </button>
+        <ExportMenu disabled={busy || !canExport} onExport={onExport} />
+        <ImportButton disabled={busy} onImport={onImport} />
         <button onClick={onNew} disabled={busy}
           className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-900">
           <Plus size={14} /> New chat
         </button>
       </div>
     </header>
+  );
+}
+
+const HEAD_BTN = "flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-800 dark:hover:bg-zinc-900";
+
+function ExportMenu({ disabled, onExport }) {
+  const [open, setOpen] = useState(false);
+  const [side, setSide] = useState("left-0"); // open towards whichever side has room for the menu
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e) => { if (!box.current?.contains(e.target)) setOpen(false); };
+    const esc = (e) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", away); document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  return (
+    <div ref={box} className="relative">
+      <button onClick={() => { setSide(box.current.getBoundingClientRect().left + 264 < window.innerWidth ? "left-0" : "right-0"); setOpen(!open); }}
+        disabled={disabled} aria-expanded={open} title="Save this chat as a file" className={HEAD_BTN}>
+        <Download size={13} /> Export
+      </button>
+      {open && !disabled && (
+        <div className={`absolute ${side} top-full z-20 mt-1.5 w-64 rounded-xl border border-zinc-200 bg-white p-1 shadow-lg dark:border-zinc-800 dark:bg-zinc-900`}>
+          {[["json", "Chat file (.json)", "Open it in another Open Model Chat with Import"],
+            ["md", "Readable text (.md)", "To read, or to paste into another AI app"]].map(([k, label, hint]) => (
+            <button key={k} onClick={() => { setOpen(false); onExport(k); }}
+              className="block w-full rounded-lg px-3 py-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800">
+              <span className="block text-xs font-medium">{label}</span>
+              <span className="block text-[11px] text-zinc-500">{hint}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ImportButton({ disabled, onImport }) {
+  const pick = useRef(null);
+  return (
+    <>
+      <input ref={pick} type="file" accept=".json,application/json" className="hidden" aria-label="Chat file to import"
+        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onImport(f); }} />
+      <button onClick={() => pick.current?.click()} disabled={disabled} title="Open a chat saved with Export" className={HEAD_BTN}>
+        <Upload size={13} /> Import
+      </button>
+    </>
   );
 }
 

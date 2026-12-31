@@ -76,6 +76,8 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 
 **Notes.** The model keeps working notes for each chat with an `update_notes` tool (goal, checklist, facts it has verified, next step). The app shows the latest notes to the model at every step and reminds it to start notes on multi-step tasks, which keeps it on track and cuts down on made-up details. Click **Notes** in the header to see them; they are saved in `.chat-notes/` in the workspace.
 
+**Move a chat to another copy.** **Export** saves the open chat, with the model's notes, as a `.json` file; **Import** opens that file in another Open Model Chat. Importing replaces the chat that is open there, and the app offers to save that one first. Files the chat mentions are not included, so copy them over yourself if the model still needs them. Export can also save readable text (`.md`) for reading or pasting into a different AI app. A chat file holds everything in the chat, including file contents and command output, so check it before sharing.
+
 **Message while it works.** You can keep typing while a reply is running. A new message interrupts the current step (even mid-thinking), is added to the chat, and the step restarts with it. Messages that arrive as a reply ends are sent next; pressing Stop puts unsent ones back in the box.
 
 **Long chats are kept small.** In every turn before your latest message, big tool outputs and file contents are cut to their first and last lines (the model can read the file again if it needs it). This is deterministic, so the server's prompt cache keeps working.

@@ -884,6 +884,13 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json({"queued": False, "error": "bad message"}, 400)
             return self._json({"queued": steer(str(req.get("run_id") or ""), item)})
+        if self.path == "/api/notes":  # notes that came with an imported chat
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                save_notes(str(req.get("chat") or ""), req.get("notes"))
+            except Exception:
+                return self._json({"ok": False}, 400)
+            return self._json({"ok": True})
         if self.path == "/api/approve":
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
