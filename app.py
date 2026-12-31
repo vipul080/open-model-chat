@@ -12,12 +12,15 @@ import argparse
 import atexit
 import base64
 import hmac
-import re
+import http.client
 import itertools
 import json
 import os
+import queue
+import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -25,9 +28,11 @@ import threading
 import time
 import uuid
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 DIST = (HERE / "web" / "dist").resolve()
@@ -38,6 +43,10 @@ UPLOAD_CHUNK = 4 * 1024 * 1024  # uploads are streamed to disk in pieces of this
 SHARED_MAX_UPLOAD = 100 * 1024 * 1024  # cap in password (shared) mode; quick tunnels cap requests near this anyway
 UPLOAD_DIR = "uploads"         # uploads go here inside the workspace
 APPROVAL_WAIT = 600    # seconds to wait for the user to click Allow / Deny
+APPROVAL_WAIT_LONG = 12 * 3600  # the same, for replies that keep going while the page is closed
+SHARED_GRACE = 60      # in shared mode, a reply nobody is watching stops after this many seconds
+KEEP_RUNS = 50         # finished replies kept in memory for pages that come back later
+API = 2                # raised when the page needs something new from this server
 LOG_DIR = Path(tempfile.gettempdir()) / "open-model-chat"
 PROCS = {}             # background process id -> {"proc", "log", "command"}
 PENDING = {}           # approval id -> {"event", "allow"}
@@ -214,20 +223,24 @@ def raise_backend_error(code, detail):
     raise RuntimeError(f"model server returned {code}: {detail[:300]}")
 
 
-_N_CTX = {}
+_N_CTX = {"n": None, "at": 0.0}
 
 
 def context_size():
-    """Model context length from llama.cpp's /props (None for servers that don't say)."""
-    if "n" not in _N_CTX:
+    """Model context length from llama.cpp's /props (None for servers that don't say). Checked again every minute."""
+    if time.time() - _N_CTX["at"] > 60:
+        n = None
         try:
             root = CFG["base_url"].rstrip("/")
             root = root[:-3] if root.endswith("/v1") else root
             with urllib.request.urlopen(root + "/props", timeout=3) as r:
                 d = json.load(r)
-            _N_CTX["n"] = (d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx")
+            n = (d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx")
+        except urllib.error.HTTPError:
+            pass
         except Exception:
-            _N_CTX["n"] = None
+            n = _N_CTX["n"]  # busy or restarting: keep the last known size
+        _N_CTX.update(n=n, at=time.time())
     return _N_CTX["n"]
 
 
@@ -475,35 +488,155 @@ def fit_to_context(messages: list, need: int, have: int) -> int:
     return dropped if est() <= have * 0.85 else -1
 
 
-# Messages the user sends while a reply is still running ("steering"), by run id.
-RUNS = {}
+# ---------------------------------------------------------------- running replies
+
+RUNS = {}                    # run id -> Run
 RUNS_LOCK = threading.Lock()
 STEER_MAX = 200_000
+CUR = threading.local()      # CUR.run is the reply the current thread is working on
 
 
-def steer(run_id: str, item: dict) -> bool:
+class Run:
+    """One reply in progress. It works in its own thread and keeps its events, so the page can be refreshed,
+    closed and opened again without losing anything. Pages that connect get everything so far, then the rest live."""
+    KEEP = {"message", "tool", "injected", "error", "notes", "done"}
+    NEW_STEP = {"message", "tool", "step", "interrupted"}
+
+    def __init__(self, run_id, detach=False):
+        self.id, self.detach = run_id, detach
+        self.lock = threading.RLock()
+        self.log, self.tail, self.subs = [], [], []   # finished events, the live step, connected pages
+        self.waiting, self.open = [], True            # messages sent while it runs ("steering")
+        self.cancelled, self.done = threading.Event(), False
+        self.sock = self.proc = None
+        self.ended = 0.0
+
+    def emit(self, kind, **data):
+        if self.cancelled.is_set() and kind != "done":
+            raise ClientGone()
+        ev = {"type": kind, **data}
+        with self.lock:
+            if kind in self.NEW_STEP:
+                self.tail = []
+            elif kind == "status":
+                self.tail = [e for e in self.tail if e["type"] not in ("status", "approve")]
+            if kind in self.KEEP:
+                self.log.append(ev)
+            elif kind in ("content", "reasoning"):
+                if self.tail and self.tail[-1]["type"] == kind:
+                    self.tail[-1]["parts"].append(data["text"])
+                else:
+                    self.tail.append({"type": kind, "parts": [data["text"]]})
+            elif kind != "ping":
+                self.tail.append(ev)
+            if kind == "done":
+                self.done, self.open, self.ended = True, False, time.time()
+            for q in self.subs:
+                q.put(ev)
+
+    def subscribe(self):
+        q = queue.Queue()
+        with self.lock:
+            for e in self.log + ([] if self.done else self.tail):
+                q.put({"type": e["type"], "text": "".join(e["parts"])} if "parts" in e else e)
+            if not self.done:
+                self.subs.append(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self.lock:
+            if q in self.subs:
+                self.subs.remove(q)
+            if self.subs or self.done:
+                return
+        if not self.detach:
+            self.stop()
+        elif CFG["password"]:  # a guest who left shouldn't keep the owner's computer busy
+            t = threading.Timer(SHARED_GRACE, lambda: None if self.subs or self.done else self.stop())
+            t.daemon = True
+            t.start()
+
+    def stop(self):
+        self.cancelled.set()
+        self.hang_up()
+        proc = self.proc
+        if proc and proc.poll() is None:
+            kill_tree(proc)
+
+    def hang_up(self):
+        """Close the connection to the model server, which stops it even while it is still reading the prompt."""
+        try:
+            if self.sock:
+                self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def connected(self, sock):
+        self.sock = sock
+        if self.interrupted():
+            self.hang_up()
+
+    def interrupted(self):
+        return self.cancelled.is_set() or bool(self.waiting)
+
+    def steer(self, item) -> bool:
+        with self.lock:
+            if not self.open or self.cancelled.is_set():
+                return False
+            self.waiting.append(item)
+        self.hang_up()
+        return True
+
+    def take_steered(self, close=False) -> list:
+        """Pop the waiting messages. With close=True and nothing waiting, the run stops accepting new ones."""
+        with self.lock:
+            items, self.waiting = self.waiting, []
+            if close and not items:
+                self.open = False
+            return items
+
+    def approved(self, name, args) -> bool:
+        """Ask the page for Allow / Deny and wait for the click."""
+        aid = uuid.uuid4().hex
+        PENDING[aid] = {"event": threading.Event(), "allow": False}
+        try:
+            self.emit("approve", id=aid, name=name, args=args if isinstance(args, dict) else {})
+            for _ in range(APPROVAL_WAIT_LONG if self.detach and not CFG["password"] else APPROVAL_WAIT):
+                if PENDING[aid]["event"].wait(1):
+                    self.emit("status", text="Running command" if PENDING[aid]["allow"] else "")
+                    return PENDING[aid]["allow"]
+                if self.cancelled.is_set():
+                    raise ClientGone()
+            self.emit("status", text="")
+            return False
+        finally:
+            PENDING.pop(aid, None)
+
+
+def start_run(run_id, detach, work):
+    run = Run(run_id or uuid.uuid4().hex, detach)
     with RUNS_LOCK:
-        if run_id in RUNS:
-            RUNS[run_id].append(item)
-            return True
-    return False
+        if run.id in RUNS:
+            raise ValueError("that reply is already running")
+        old = sorted((r for r in RUNS.values() if r.done), key=lambda r: r.ended)
+        for r in old[:max(0, len(old) - KEEP_RUNS + 1)]:
+            RUNS.pop(r.id, None)
+        RUNS[run.id] = run
 
-
-def has_steered(run_id: str) -> bool:
-    with RUNS_LOCK:
-        return bool(RUNS.get(run_id))
-
-
-def take_steered(run_id: str, close: bool = False) -> list:
-    """Pop the waiting messages. With close=True and nothing waiting, the run stops accepting new ones."""
-    with RUNS_LOCK:
-        items = RUNS.get(run_id)
-        if items is None:
-            return []
-        RUNS[run_id] = []
-        if close and not items:
-            RUNS.pop(run_id, None)
-        return items
+    def body():
+        CUR.run = run
+        try:
+            work(run)
+        except ClientGone:
+            pass
+        except Exception as e:
+            if not run.cancelled.is_set():
+                run.emit("error", text=f"{type(e).__name__}: {e}")
+        finally:
+            if not run.done:
+                run.emit("done")
+    threading.Thread(target=body, daemon=True).start()
+    return run
 
 
 NOTES_DIR = ".chat-notes"
@@ -601,6 +734,11 @@ def run_command(args: dict) -> str:
         return f"started in background, id {pid} ({state}). Output so far:\n{clip(read_log(log)) or '(none yet)'}"
     proc = subprocess.Popen([shell, "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True, env=env)
+    run = getattr(CUR, "run", None)
+    if run:
+        run.proc = proc
+        if run.cancelled.is_set():
+            kill_tree(proc)
     try:
         out, _ = proc.communicate(timeout=CMD_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -623,13 +761,36 @@ def _stop_background():
 
 # ---------------------------------------------------------------- model backend
 
+def _tracked(base):
+    class Conn(base):
+        def connect(self):
+            super().connect()
+            run = getattr(CUR, "run", None)
+            if run:
+                run.connected(self.sock)
+    return Conn
+
+
+class _HTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_tracked(http.client.HTTPConnection), req)
+
+
+class _HTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_tracked(http.client.HTTPSConnection), req)
+
+
+OPENER = urllib.request.build_opener(_HTTP, _HTTPS)
+
+
 def backend_request(path: str, body=None, timeout=1800):
     headers = {"Content-Type": "application/json"}
     if CFG["api_key"]:
         headers["Authorization"] = f"Bearer {CFG['api_key']}"
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(CFG["base_url"].rstrip("/") + path, data=data, headers=headers)
-    return urllib.request.urlopen(req, timeout=timeout)
+    return OPENER.open(req, timeout=timeout)
 
 
 def list_models():
@@ -642,10 +803,19 @@ class Interrupted(Exception):
     """The user sent a message while the model was generating; this step is dropped and redone with it."""
 
 
-def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
+def call_model(model, messages, effort, use_tools, on_event, should_stop=lambda: False, options=None):
     """Stream one model turn. Calls on_event('content'|'reasoning', text). Returns (message, reasoning, usage).
-    If should_stop() becomes true mid-stream, closes the stream (which stops generation) and raises Interrupted."""
-    body = {"model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
+    If should_stop() becomes true, closes the stream (which stops generation) and raises Interrupted."""
+    try:
+        return _call_model(model, messages, effort, use_tools, on_event, should_stop, options or {})
+    except (OSError, http.client.HTTPException, ValueError):
+        if should_stop():  # the connection was closed on purpose
+            raise Interrupted()
+        raise
+
+
+def _call_model(model, messages, effort, use_tools, on_event, should_stop, options):
+    body = {**options, "model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
     if use_tools:
         body["tools"] = active_tools()
     if effort and effort != "default":
@@ -668,15 +838,17 @@ def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
                 raise_backend_error(e.code, e.read().decode("utf-8", "replace"))
 
     content, reasoning, calls, usage, cut_off = [], [], {}, None, False
+    timings, first, last, complete = {}, 0.0, 0.0, False
     with resp as r:
         for raw in r:
-            if should_stop and should_stop():
+            if should_stop():
                 raise Interrupted()
             line = raw.decode("utf-8", "replace").strip()
             if not line.startswith("data:"):
                 continue
             data = line[5:].strip()
             if data == "[DONE]":
+                complete = True
                 break
             obj = json.loads(data)
             if "error" in obj:
@@ -684,6 +856,11 @@ def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
                 raise_backend_error(500, err.get("message", "model error") if isinstance(err, dict) else str(err))
             if obj.get("usage"):
                 usage = obj["usage"]
+            if isinstance(obj.get("timings"), dict):  # llama.cpp measures its own speed
+                timings = obj["timings"]
+            if obj.get("choices"):
+                last = time.time()
+                first = first or last
             for ch in obj.get("choices") or []:
                 d = ch.get("delta") or {}
                 cut_off = cut_off or ch.get("finish_reason") == "length"
@@ -705,6 +882,12 @@ def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
                     if fn.get("arguments"):
                         a = fn["arguments"]
                         cur["function"]["arguments"] += a if isinstance(a, str) else json.dumps(a)
+    if not complete and should_stop():
+        raise Interrupted()
+    made = (usage or {}).get("completion_tokens") or 0
+    tps = timings.get("predicted_per_second") or (made / (last - first) if made > 1 and last > first else 0)
+    if usage and tps:
+        usage = {**usage, "tps": round(tps, 1)}
     msg = {"role": "assistant", "content": "".join(content)}
     if calls:
         msg["tool_calls"] = []
@@ -720,7 +903,171 @@ def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
     return msg, "".join(reasoning), {**(usage or {}), "cut_off": True} if cut_off else usage
 
 
+# ---------------------------------------------------------------- writing a reply
+
+INSTRUCTIONS_MAX = 20_000
+
+
+def answer(run, req):
+    """Write one reply: ask the model, run the tools it calls, and repeat until it has nothing more to do."""
+    emit = run.emit
+    history, model, effort = req["messages"], req.get("model") or CFG["model"], req.get("effort") or "default"
+    use_tools, auto_run, chat_id = req.get("tools", True), bool(req.get("auto_run", False)), str(req.get("chat_id") or "")
+    options = {k: float(req[k]) for k in ("temperature", "top_p") if isinstance(req.get(k), (int, float)) and 0 <= req[k] <= 2}
+    own = str(req.get("instructions") or "").strip()[:INSTRUCTIONS_MAX]
+    own = f"\n\nThe user's own instructions for you:\n{own}" if own else ""
+    messages = [{"role": "system", "content": system_prompt() + own}] + compact_history(history)
+
+    def inject(items):
+        for it in items:
+            umsg = {"role": "user", "content": STEER_NOTE + " Take it into account, "
+                    "then carry on or change course as they ask:]\n" + it["content"]}
+            messages.append(umsg)
+            emit("injected", id=it["id"], message=umsg)
+    try:
+        if not model:
+            models = list_models()
+            model = models[0] if models else ""
+        bad_calls = ctx_fixes = silent = 0  # failures in a row; any good step resets them
+        tool_steps = 0
+        for _ in (range(CFG["max_steps"]) if CFG["max_steps"] > 0 else itertools.count()):
+            inject(run.take_steered())
+            emit("step")
+            try:
+                asst, reasoning, usage = call_model(model, with_notes(messages, chat_id, tool_steps) if use_tools else messages,
+                                                   effort, use_tools, lambda k, t: emit(k, text=t),
+                                                   should_stop=run.interrupted, options=options)
+            except Interrupted:
+                if run.cancelled.is_set():
+                    raise ClientGone()
+                emit("interrupted")  # drop the half-finished step; the loop injects the new message and retries
+                continue
+            except BadToolCall:
+                bad_calls += 1
+                if bad_calls > 3:
+                    emit("error", text="The model's file action broke 4 times in a row, so it was stopped. "
+                         "Ask it to write big files in smaller parts.")
+                    break
+                n_ctx = context_size()
+                used = msgs_size(messages) // 3  # rough token estimate
+                if n_ctx and used > 0.5 * n_ctx:
+                    fit_to_context(messages, used, n_ctx)
+                emit("status", text="Model sent a broken file action, retrying…")
+                messages.append({"role": "system", "content":
+                    "Your previous tool call was cut off and could not be parsed. Try again: keep each tool call "
+                    "short. For long files use write_file for the first ~150 lines, then append_file for the rest."})
+                continue
+            except RuntimeError as e:
+                full = CTX_FULL_RE.search(str(e))
+                if not full or ctx_fixes >= 3:
+                    raise
+                ctx_fixes += 1
+                if fit_to_context(messages, int(full.group(1)), int(full.group(2))) < 0:
+                    emit("error", text="Even the newest message is too big for the model's memory. "
+                         "Start a New chat, or ask for smaller pieces of work.")
+                    break
+                emit("status", text="Chat was too long for the model's memory: left out older parts and retrying…")
+                continue
+            bad_calls = ctx_fixes = 0
+            n_ctx = context_size()
+            shown = msgs_size([asst])  # thinking isn't sent back to the model, so it doesn't count
+            total = (usage or {}).get("prompt_tokens", 0) + int((usage or {}).get("completion_tokens", 0) * shown / (shown + len(reasoning)))
+
+            def make_room(limit=0.8):
+                """Free some memory before the chat fills it, so long jobs can go on without a limit."""
+                need = int(total * msgs_size(messages) / max(1, size))
+                if n_ctx and need > limit * n_ctx:
+                    emit("status", text="Making room in the model's memory…")
+                    fit_to_context(messages, need, n_ctx)
+
+            cut_off = bool(usage and usage.pop("cut_off", False))
+            if cut_off and not asst.get("tool_calls"):  # memory filled up mid-reply: make room, let it finish
+                body = asst["content"].strip()
+                silent = 0 if body else silent + 1
+                if silent > 2 or (len(body) > 4000 and body.count(body[-60:]) > 30):
+                    if body:
+                        emit("message", message=asst, reasoning=reasoning, usage=usage)
+                    emit("error", text="The model got stuck repeating itself or thinking without answering, so it was stopped.")
+                    break
+                size = msgs_size(messages + ([asst] if body else []))
+                if body:
+                    messages.append(asst)
+                    emit("message", message=asst, reasoning=reasoning, usage=usage)
+                messages.append({"role": "user", "content": APP_NOTE + " message from the app: your reply was cut off because "
+                                 "the memory was full. " + ("Continue exactly where it stopped, without repeating anything.]"
+                                 if body else "Answer now, with much less thinking.]")})
+                make_room(0.5)
+                continue
+            silent = 0
+            calls = asst.get("tool_calls") or []
+            messages.append(asst)
+            size = msgs_size(messages)
+            emit("message", message=asst, reasoning=reasoning, usage=usage)
+            if not calls:
+                late = run.take_steered(close=True)
+                if not late:
+                    break
+                inject(late)  # the user wrote while the model was finishing: answer that too
+                continue
+            tool_steps += 1
+            for c in calls:
+                fn = c.get("function", {})
+                name = fn.get("name", "")
+                args = {}
+                try:
+                    raw = fn.get("arguments") or "{}"
+                    args = json.loads(raw) if isinstance(raw, str) else raw
+                    if name in COMMAND_TOOLS and not (auto_run and CFG["commands"]) and CFG["commands"] \
+                            and not run.approved(name, args):
+                        raise ToolError("the user declined to run this command")
+                    if name == "update_notes":
+                        result, ok = save_notes(chat_id, args.get("notes")), True
+                        emit("notes", text=read_notes(chat_id))
+                    else:
+                        result, ok = run_tool(name, args), True
+                except ToolError as e:
+                    result, ok = f"Error: {e}", False
+                except Exception as e:
+                    result, ok = f"Error: {type(e).__name__}: {e}", False
+                tmsg = {"role": "tool", "tool_call_id": c.get("id", ""), "content": result}
+                messages.append(tmsg)
+                emit("tool", name=name, args=args if isinstance(args, dict) else {}, result=result, ok=ok, message=tmsg)
+            make_room()
+        else:
+            emit("error", text=f"Stopped after {CFG['max_steps']} tool steps. Say \"continue\" to let it keep going "
+                 "(or start the app with --max-steps 0 for no limit).")
+        emit("done")
+    except ClientGone:
+        return  # Stop pressed, or nobody is watching any more
+    except Exception as e:
+        text = (("Model server not reachable." if CFG["password"] else
+                 f"Model server not reachable at {CFG['base_url']} ({e}). Is it running?")
+                if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError)
+                else f"{type(e).__name__}: {e}")
+        try:
+            emit("error", text=text)
+            emit("done")
+        except ClientGone:
+            pass
+
+
 # ---------------------------------------------------------------- HTTP server
+
+MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+         ".svg": "image/svg+xml", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+         ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".pdf": "application/pdf"}
+
+
+def browse_path(rel) -> Path:
+    """A path the Files panel may show: always inside the workspace (also with --full-access), nothing hidden."""
+    ws = CFG["workspace"]
+    full = (ws / str(rel or ".")).resolve()
+    if full != ws and ws not in full.parents:
+        raise ToolError("outside the workspace")
+    if any(part.startswith(".") for part in full.relative_to(ws).parts):
+        raise ToolError("hidden file")
+    return full
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -772,25 +1119,16 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _approved(self, emit, name, args) -> bool:
-        """Ask the browser for Allow / Deny and wait for the click."""
-        aid = uuid.uuid4().hex
-        PENDING[aid] = {"event": threading.Event(), "allow": False}
-        try:
-            emit("approve", id=aid, name=name, args=args if isinstance(args, dict) else {})
-            for i in range(APPROVAL_WAIT):
-                if PENDING[aid]["event"].wait(1):
-                    return PENDING[aid]["allow"]
-                if i % 10 == 9:
-                    emit("ping")  # raises ClientGone if the page was closed or Stop pressed
-            return False
-        finally:
-            PENDING.pop(aid, None)
+    def _other_site(self) -> bool:
+        """Another website (or a sandboxed preview) is asking for something from the API: refuse."""
+        if self.path.startswith("/api/") and self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+            self._send(403, "text/plain", b"forbidden")
+            return True
+        return False
 
     def _upload(self):
         """Stream one file into <workspace>/uploads. POST /api/upload?name=<file name>, raw bytes as the body.
         Written to a temporary .part file first, so a cancelled upload leaves nothing behind. Never overwrites."""
-        from urllib.parse import parse_qs, urlsplit
         name = Path((parse_qs(urlsplit(self.path).query).get("name") or [""])[0]).name.strip()  # no folders
         try:
             length = int(self.headers.get("Content-Length", ""))
@@ -844,9 +1182,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._local_only():
             return
-        if self.path.split("?")[0] == "/api/notes":
-            from urllib.parse import parse_qs, urlsplit
-            cid = (parse_qs(urlsplit(self.path).query).get("chat") or [""])[0]
+        if self._other_site():
+            return
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        if url.path == "/api/run":  # a page that was refreshed or reopened picks its reply up again
+            run = RUNS.get((query.get("id") or [""])[0])
+            return self._follow(run) if run else self._json({"error": "not running"}, 404)
+        if url.path == "/api/files":
+            return self._files(query)
+        if url.path == "/api/file":
+            return self._file(query)
+        if url.path == "/api/notes":
+            cid = (query.get("chat") or [""])[0]
             return self._json({"notes": read_notes(cid)})
         if self.path == "/api/info":
             try:
@@ -856,7 +1204,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"workspace": "" if CFG["password"] else str(CFG["workspace"]),
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
-                               "model_ready": ready, "error": error, "commands": CFG["commands"],
+                               "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
                                "shared": bool(CFG["password"]), "full_access": CFG["full_access"],
                                "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
@@ -866,8 +1214,15 @@ class Handler(BaseHTTPRequestHandler):
         if not f.is_file():
             return self._send(500, "text/plain", b"UI not built yet: run `npm install && npm run build` in web/")
         types = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
-                 ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".ico": "image/x-icon"}
-        self._send(200, types.get(f.suffix, "application/octet-stream"), f.read_bytes())
+                 ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".ico": "image/x-icon"}
+        data = f.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", types.get(f.suffix, "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache" if f.suffix == ".html" else "max-age=31536000, immutable" if f.parent.name == "assets" else "max-age=300")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")  # no other page may wrap this one
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         if not self._local_only():
@@ -883,7 +1238,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
             except Exception:
                 return self._json({"queued": False, "error": "bad message"}, 400)
-            return self._json({"queued": steer(str(req.get("run_id") or ""), item)})
+            run = RUNS.get(str(req.get("run_id") or ""))
+            return self._json({"queued": bool(run) and run.steer(item)})
+        if self.path == "/api/stop":
+            try:
+                run = RUNS[str(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))["run_id"])]
+            except Exception:
+                return self._json({"ok": False}, 404)
+            run.stop()
+            return self._json({"ok": True})
         if self.path == "/api/notes":  # notes that came with an imported chat
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -904,165 +1267,99 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, "text/plain", b"not found")
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            history = req["messages"]
-            model = req.get("model") or CFG["model"]
-            effort = req.get("effort") or "default"
-            use_tools = req.get("tools", True)
-            auto_run = bool(req.get("auto_run", False))
-            chat_id = str(req.get("chat_id") or "")
-            run_id = str(req.get("run_id") or "")
+            if not isinstance(req["messages"], list):
+                raise ValueError
+            run = start_run(str(req.get("run_id") or ""), bool(req.get("detach")), lambda r: answer(r, req))
         except Exception:
             return self._send(400, "text/plain", b"bad request")
+        self._follow(run)
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-
-        def emit(kind, **data):
-            try:
-                self.wfile.write(f"data: {json.dumps({'type': kind, **data})}\n\n".encode())
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
-                raise ClientGone()
-
-        messages = [{"role": "system", "content": system_prompt()}] + compact_history(history)
-        if run_id:
-            with RUNS_LOCK:
-                RUNS[run_id] = []
-
-        def inject(items):
-            for it in items:
-                umsg = {"role": "user", "content": STEER_NOTE + " Take it into account, "
-                        "then carry on or change course as they ask:]\n" + it["content"]}
-                messages.append(umsg)
-                emit("injected", id=it["id"], message=umsg)
+    def _follow(self, run):
+        """Send a reply's events to the page: everything so far, then live."""
+        q = run.subscribe()
         try:
-            if not model:
-                models = list_models()
-                model = models[0] if models else ""
-            bad_calls = ctx_fixes = silent = 0  # failures in a row; any good step resets them
-            tool_steps = 0
-            for _ in (range(CFG["max_steps"]) if CFG["max_steps"] > 0 else itertools.count()):
-                inject(take_steered(run_id))
-                emit("step")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            ev = {}
+            while ev.get("type") != "done":
                 try:
-                    asst, reasoning, usage = call_model(model, with_notes(messages, chat_id, tool_steps) if use_tools else messages,
-                                                       effort, use_tools, lambda k, t: emit(k, text=t),
-                                                       should_stop=(lambda: has_steered(run_id)) if run_id else None)
-                except Interrupted:
-                    emit("interrupted")  # drop the half-finished step; the loop injects the new message and retries
-                    continue
-                except BadToolCall:
-                    bad_calls += 1
-                    if bad_calls > 3:
-                        emit("error", text="The model's file action broke 4 times in a row, so it was stopped. "
-                             "Ask it to write big files in smaller parts.")
-                        break
-                    n_ctx = context_size()
-                    used = msgs_size(messages) // 3  # rough token estimate
-                    if n_ctx and used > 0.5 * n_ctx:
-                        fit_to_context(messages, used, n_ctx)
-                    emit("status", text="Model sent a broken file action, retrying…")
-                    messages.append({"role": "system", "content":
-                        "Your previous tool call was cut off and could not be parsed. Try again: keep each tool call "
-                        "short. For long files use write_file for the first ~150 lines, then append_file for the rest."})
-                    continue
-                except RuntimeError as e:
-                    full = CTX_FULL_RE.search(str(e))
-                    if not full or ctx_fixes >= 3:
-                        raise
-                    ctx_fixes += 1
-                    if fit_to_context(messages, int(full.group(1)), int(full.group(2))) < 0:
-                        emit("error", text="Even the newest message is too big for the model's memory. "
-                             "Start a New chat, or ask for smaller pieces of work.")
-                        break
-                    emit("status", text="Chat was too long for the model's memory: left out older parts and retrying…")
-                    continue
-                bad_calls = ctx_fixes = 0
-                n_ctx = context_size()
-                shown = msgs_size([asst])  # thinking isn't sent back to the model, so it doesn't count
-                total = (usage or {}).get("prompt_tokens", 0) + int((usage or {}).get("completion_tokens", 0) * shown / (shown + len(reasoning)))
-
-                def make_room(limit=0.8):
-                    """Free some memory before the chat fills it, so long jobs can go on without a limit."""
-                    need = int(total * msgs_size(messages) / max(1, size))
-                    if n_ctx and need > limit * n_ctx:
-                        emit("status", text="Making room in the model's memory…")
-                        fit_to_context(messages, need, n_ctx)
-
-                cut_off = bool(usage and usage.pop("cut_off", False))
-                if cut_off and not asst.get("tool_calls"):  # memory filled up mid-reply: make room, let it finish
-                    body = asst["content"].strip()
-                    silent = 0 if body else silent + 1
-                    if silent > 2 or (len(body) > 4000 and body.count(body[-60:]) > 30):
-                        if body:
-                            emit("message", message=asst, reasoning=reasoning, usage=usage)
-                        emit("error", text="The model got stuck repeating itself or thinking without answering, so it was stopped.")
-                        break
-                    size = msgs_size(messages + ([asst] if body else []))
-                    if body:
-                        messages.append(asst)
-                        emit("message", message=asst, reasoning=reasoning, usage=usage)
-                    messages.append({"role": "user", "content": APP_NOTE + " message from the app: your reply was cut off because "
-                                     "the memory was full. " + ("Continue exactly where it stopped, without repeating anything.]"
-                                     if body else "Answer now, with much less thinking.]")})
-                    make_room(0.5)
-                    continue
-                silent = 0
-                calls = asst.get("tool_calls") or []
-                messages.append(asst)
-                size = msgs_size(messages)
-                emit("message", message=asst, reasoning=reasoning, usage=usage)
-                if not calls:
-                    late = take_steered(run_id, close=True)
-                    if not late:
-                        break
-                    inject(late)  # the user wrote while the model was finishing: answer that too
-                    continue
-                tool_steps += 1
-                for c in calls:
-                    fn = c.get("function", {})
-                    name = fn.get("name", "")
-                    args = {}
-                    try:
-                        raw = fn.get("arguments") or "{}"
-                        args = json.loads(raw) if isinstance(raw, str) else raw
-                        if name in COMMAND_TOOLS and not (auto_run and CFG["commands"]) and CFG["commands"] \
-                                and not self._approved(emit, name, args):
-                            raise ToolError("the user declined to run this command")
-                        if name == "update_notes":
-                            result, ok = save_notes(chat_id, args.get("notes")), True
-                            emit("notes", text=read_notes(chat_id))
-                        else:
-                            result, ok = run_tool(name, args), True
-                    except ToolError as e:
-                        result, ok = f"Error: {e}", False
-                    except Exception as e:
-                        result, ok = f"Error: {type(e).__name__}: {e}", False
-                    tmsg = {"role": "tool", "tool_call_id": c.get("id", ""), "content": result}
-                    messages.append(tmsg)
-                    emit("tool", name=name, args=args if isinstance(args, dict) else {}, result=result, ok=ok, message=tmsg)
-                make_room()
-            else:
-                emit("error", text=f"Stopped after {CFG['max_steps']} tool steps. Say \"continue\" to let it keep going "
-                     "(or start the app with --max-steps 0 for no limit).")
-            emit("done")
-        except ClientGone:
-            return  # browser closed or Stop pressed; closing the model stream stops generation
-        except Exception as e:
-            text = (("Model server not reachable." if CFG["password"] else
-                     f"Model server not reachable at {CFG['base_url']} ({e}). Is it running?")
-                    if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError)
-                    else f"{type(e).__name__}: {e}")
-            try:
-                emit("error", text=text)
-                emit("done")
-            except ClientGone:
-                pass
+                    ev = q.get(timeout=10 if run.detach else 2)
+                except queue.Empty:
+                    ev = {"type": "ping"}  # fails if the page is gone
+                self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
+                self.wfile.flush()
+        except OSError:
+            pass
         finally:
-            with RUNS_LOCK:
-                RUNS.pop(run_id, None)
+            run.unsubscribe(q)
+
+    def _files(self, query):
+        """List a workspace folder, for the Files panel."""
+        try:
+            p = browse_path((query.get("path") or ["."])[0])
+            if not p.is_dir():
+                raise ToolError("not a folder")
+            items = []
+            for i in p.iterdir():
+                try:
+                    if not i.name.startswith(".") and browse_path(show(i)):
+                        st = i.stat()
+                        items.append({"name": i.name, "path": show(i), "dir": i.is_dir(), "size": st.st_size, "time": st.st_mtime})
+                except (OSError, ToolError):
+                    continue  # broken link, or a link that leads outside
+        except (OSError, ValueError, ToolError) as e:
+            return self._json({"error": str(e)}, 404)
+        items.sort(key=lambda x: (not x["dir"], x["name"].lower()))
+        self._json({"path": show(p), "items": items[:2000], "more": max(0, len(items) - 2000)})
+
+    def _file(self, query):
+        """Send one workspace file. Never as a web page: it would run with this app's rights."""
+        try:
+            p = browse_path((query.get("path") or [""])[0])
+            if not p.is_file():
+                raise ToolError("not a file")
+            size = p.stat().st_size
+            f = open(p, "rb")
+        except (OSError, ValueError, ToolError) as e:
+            return self._json({"error": str(e)}, 404)
+        with f:
+            start, end, part = 0, size - 1, re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+            if part and (part[1] or part[2]) and size:
+                start = int(part[1]) if part[1] else max(0, size - int(part[2]))
+                end = min(end, int(part[2])) if part[1] and part[2] else end
+                if start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+            else:
+                part = None
+            self.send_response(206 if part else 200)
+            self.send_header("Content-Type", MEDIA.get(p.suffix.lower(), "text/plain; charset=utf-8"))
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            if part:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+            self.send_header("Cache-Control", "no-cache")
+            if query.get("download"):
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(p.name))
+            self.end_headers()
+            f.seek(start)
+            left = end - start + 1
+            try:
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except OSError:
+                pass  # the page stopped loading it
 
 
 def main():

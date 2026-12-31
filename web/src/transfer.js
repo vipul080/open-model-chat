@@ -1,4 +1,6 @@
 // Saving a chat to a file and opening it again, here or in another copy of the app.
+import { strip } from "./history.js";
+
 const FORMAT = "open-model-chat";
 const NOTES_MAX = 12000; // same limit as the server
 
@@ -7,7 +9,12 @@ const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const isJson = (s) => { try { return isObj(JSON.parse(s || "{}")); } catch { return false; } };
 
 export function toFile({ msgs, notes, model }) {
-  return JSON.stringify({ format: FORMAT, version: 1, exported: new Date().toISOString(), model: model || "", notes: notes || "", messages: msgs }, null, 1);
+  return JSON.stringify({ format: FORMAT, version: 1, exported: new Date().toISOString(), model: model || "", notes: notes || "", messages: msgs.map(strip) }, null, 1);
+}
+// Every chat in one file. Opened again with the same Import button.
+export function toBackup(chats) {
+  return JSON.stringify({ format: FORMAT + "-backup", version: 1, exported: new Date().toISOString(),
+    chats: chats.map(({ msgs, ...c }) => ({ ...c, messages: msgs.map(strip) })) });
 }
 
 // Keeps only what the app understands, and only tool calls that have their results, so the model server accepts the history.
@@ -52,14 +59,19 @@ export function cleanMessages(list) {
   return out;
 }
 
+// Returns the chats in a file: one from Export, or many from "Export all".
 export function fromFile(text) {
   let d;
   try { d = JSON.parse(text); } catch { throw new Error("That isn't a chat file. Choose a .json file saved with Export."); }
-  if (!isObj(d) || d.format !== FORMAT || !Array.isArray(d.messages)) throw new Error("That file wasn't saved by Open Model Chat's Export.");
+  const many = isObj(d) && d.format === FORMAT + "-backup" && Array.isArray(d.chats);
+  if (!many && (!isObj(d) || d.format !== FORMAT || !Array.isArray(d.messages))) throw new Error("That file wasn't saved by Open Model Chat's Export.");
   if (d.version > 1) throw new Error("That file comes from a newer version of Open Model Chat. Update this copy first.");
-  const msgs = cleanMessages(d.messages);
-  if (!msgs.some((m) => m.role === "user")) throw new Error("There are no messages in that file.");
-  return { msgs, notes: str(d.notes).slice(0, NOTES_MAX) };
+  const chats = (many ? d.chats : [d]).filter((c) => isObj(c) && Array.isArray(c.messages)).map((c) => ({
+    msgs: cleanMessages(c.messages), notes: str(c.notes).slice(0, NOTES_MAX), title: str(c.title).slice(0, 120), named: c.named === true,
+    pinned: c.pinned === true, created: Number(c.created) || 0, updated: many ? Number(c.updated) || 0 : 0,
+  })).filter((c) => c.msgs.some((m) => m.role === "user"));
+  if (!chats.length) throw new Error("There are no messages in that file.");
+  return chats;
 }
 
 // Plain text for reading, or for pasting into a different AI app.

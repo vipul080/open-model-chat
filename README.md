@@ -4,7 +4,14 @@ A clean, local chat app for **any open-source model**, with tools that let the m
 
 It works with any server that speaks the OpenAI chat API, so you can use it with whatever you already run: Ollama, LM Studio, llama.cpp, MLX, vLLM, LookAtMyQuant and others. Everything stays on your machine.
 
-- **Streaming chat** with Markdown, code blocks and tables
+- **Chat history:** every chat is saved, with search inside chats, pinning, renaming and undo for deletes
+- **Replies keep going** when you refresh, close the page or open another chat, and are there when you come back
+- **Edit and try again:** change a message or ask for another answer; every version is kept (‹ 2 / 3 ›)
+- **Readable answers:** Markdown, tables, maths and highlighted code, with copy, save and wrap on every code block
+- **Preview** HTML and SVG the model writes, in a sealed frame
+- **Files panel:** browse, read, play and download what's in the workspace
+- **Speed and memory:** tokens per second under each answer, and a meter for how full the model's memory is
+- **Your own instructions**, saved prompts (type `/`), creativity, notifications and keyboard shortcuts
 - **Model menu** filled from whatever your server has loaded
 - **File uploads:** attach with the paperclip, drag and drop, or paste; files stream to `uploads/` in the workspace with a progress bar (up to 50 GB each by default, never overwritten)
 - **File tools:** list, read, create folder, write, append, edit, rename/move, each shown as a card you can expand
@@ -14,7 +21,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Share with a friend:** password-protected guest mode with commands turned off, ready to put behind a tunnel
 - **Sandboxed file tools:** they only touch one workspace folder, and there is **no delete tool**
 - **Thinking control** (Default / Fast / Balanced / Deep) for reasoning models that support it
-- **Light and dark mode**, with chat history saved in your browser
+- **Light and dark mode**, and a layout that works on a phone
 - **Tiny backend:** one Python file using only the standard library, plus a React + Tailwind UI
 
 ## Quick start
@@ -35,7 +42,7 @@ You need **Python 3.9+** and **Node 18+** (Node is only used to build the UI onc
    ./run.sh
    ```
 
-   The first run builds the UI, then opens http://127.0.0.1:8765.
+   The first run builds the UI, then opens http://127.0.0.1:8765. To update later, run `git pull` and start it again.
 
 By default it connects to Ollama at `http://127.0.0.1:11434/v1`, and the model can only work inside `~/OpenModelChat-Workspace`.
 
@@ -63,7 +70,7 @@ By default it connects to Ollama at `http://127.0.0.1:11434/v1`, and the model c
 
 ## Backends
 
-Any server with `/v1/models` and streaming `/v1/chat/completions` works. File tools need a model and server that support **tool calling** (function calling). Without that, turn **Tools** off in the header and use it as a plain chat.
+Any server with `/v1/models` and streaming `/v1/chat/completions` works. File tools need a model and server that support **tool calling** (function calling). Without that, turn **Tools** off under the message box and use it as a plain chat.
 
 | Server | Start it | `--backend` |
 | --- | --- | --- |
@@ -74,9 +81,13 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 | [vLLM](https://github.com/vllm-project/vllm) | `vllm serve <repo> --enable-auto-tool-choice --tool-call-parser hermes` | `http://127.0.0.1:8000/v1` |
 | [LookAtMyQuant](https://github.com/ShinMegamiBoson/lookatmyquant) | `lamq serve <model> --port 8080` | `http://127.0.0.1:8080/v1` |
 
-**Notes.** The model keeps working notes for each chat with an `update_notes` tool (goal, checklist, facts it has verified, next step). The app shows the latest notes to the model at every step and reminds it to start notes on multi-step tasks, which keeps it on track and cuts down on made-up details. Click **Notes** in the header to see them; they are saved in `.chat-notes/` in the workspace.
+**Notes.** The model keeps working notes for each chat with an `update_notes` tool (goal, checklist, facts it has verified, next step). The app shows the latest notes to the model at every step and reminds it to start notes on multi-step tasks, which keeps it on track and cuts down on made-up details. Click the **Notes** button at the top to see them; they are saved in `.chat-notes/` in the workspace.
 
-**Move a chat to another copy.** **Export** saves the open chat, with the model's notes, as a `.json` file; **Import** opens that file in another Open Model Chat. Importing replaces the chat that is open there, and the app offers to save that one first. Files the chat mentions are not included, so copy them over yourself if the model still needs them. Export can also save readable text (`.md`) for reading or pasting into a different AI app. A chat file holds everything in the chat, including file contents and command output, so check it before sharing.
+**Where chats are kept.** Chats are stored in your browser (IndexedDB) for the address you open, so another browser, or `localhost` instead of `127.0.0.1`, has its own list. **Settings → Export all** saves every chat to one file; do that before clearing browser data.
+
+**Replies run in the app, not in the page.** Refresh, close the tab or switch chats and the reply carries on; the page picks it up again when it's back. A command that needs your OK waits for you. **Stop** (or Esc) ends the reply right away and keeps what was written. Restarting the app does end a running reply. In `--password` mode a reply stops one minute after its reader leaves.
+
+**Move a chat to another copy.** In the chat's **⋯** menu, **Export chat file** saves it, with the model's notes, as a `.json` file; **Import chats** in the other copy adds it to the list there. Files the chat mentions are not included, so copy them over yourself if the model still needs them. Only the version on screen is exported. You can also export readable text (`.md`). A chat file holds everything in the chat, including file contents and command output, so check it before sharing.
 
 **Message while it works.** You can keep typing while a reply is running. A new message interrupts the current step (even mid-thinking), is added to the chat, and the step restarts with it. Messages that arrive as a reply ends are sent next; pressing Stop puts unsent ones back in the box.
 
@@ -94,6 +105,7 @@ Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral a
 - The system prompt tells the model to use tools only when you ask, and to read a file before editing it.
 - **Commands** start inside the workspace, and by default each one waits for you to click **Allow** in the chat. A command can still reach outside the workspace (it runs with your user's permissions), so read it before allowing it.
 - **Turbo mode** skips that prompt. Only turn it on when you trust the model and are watching what it does. Background commands are stopped when the app exits.
+- **Previews** run in a sandboxed frame that can't reach the app, your files or its storage. The Files panel only shows the workspace, never hidden files, and never opens a file as a web page. Pictures from the internet load only when you click them.
 - The server binds to `127.0.0.1` only and rejects requests from other sites (checks on the `Host` and `Origin` headers), so web pages you visit can't drive it.
 
 Still: point `--workspace` at a folder you're comfortable letting a model write to, and keep backups of anything important.
@@ -129,8 +141,8 @@ cd web && npm install && npm run dev                  # UI with hot reload on :5
 
 ```
 app.py          backend: tool loop, file and command tools, approvals, guest/password mode, streaming proxy, serves web/dist
-run.sh          builds the UI on first run, then starts app.py
-web/src/App.jsx the React UI
+run.sh          builds the UI on first run and after an update, then starts app.py
+web/src/        the React UI: store.js (chats and running replies), App.jsx (layout), and one file per part
 ```
 
 ## License
