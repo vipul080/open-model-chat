@@ -367,6 +367,24 @@ def _shorten(text: str, what: str) -> str:
             "read the file or run the command again if you need them]...\n" + text[-300:])
 
 
+def shorten_calls(m: dict) -> dict:
+    """Shorten big tool-call arguments (file contents) in an assistant message."""
+    if not m.get("tool_calls"):
+        return m
+    calls = []
+    for c in m["tool_calls"]:
+        fn = c.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except (TypeError, ValueError):
+            args = None
+        if isinstance(args, dict) and any(isinstance(v, str) and len(v) > OLD_KEEP for v in args.values()):
+            args = {k: (_shorten(v, "file text") if isinstance(v, str) else v) for k, v in args.items()}
+            c = {**c, "function": {**fn, "arguments": json.dumps(args, ensure_ascii=False)}}
+        calls.append(c)
+    return {**m, "tool_calls": calls}
+
+
 def compact_history(history: list) -> list:
     """Shrink big tool results and big tool-call arguments (file contents) in earlier turns.
     The current turn (from the last user message on) is left whole. The result is deterministic,
@@ -379,21 +397,82 @@ def compact_history(history: list) -> list:
             continue
         if m.get("role") == "tool" and isinstance(m.get("content"), str):
             m = {**m, "content": _shorten(m["content"], "tool output")}
-        elif m.get("role") == "assistant" and m.get("tool_calls"):
-            calls = []
-            for c in m["tool_calls"]:
-                fn = c.get("function") or {}
-                try:
-                    args = json.loads(fn.get("arguments") or "{}")
-                except (TypeError, ValueError):
-                    args = None
-                if isinstance(args, dict) and any(isinstance(v, str) and len(v) > OLD_KEEP for v in args.values()):
-                    args = {k: (_shorten(v, "file text") if isinstance(v, str) else v) for k, v in args.items()}
-                    c = {**c, "function": {**fn, "arguments": json.dumps(args, ensure_ascii=False)}}
-                calls.append(c)
-            m = {**m, "tool_calls": calls}
+        elif m.get("role") == "assistant":
+            m = shorten_calls(m)
         out.append(m)
     return out
+
+
+CTX_FULL_RE = re.compile(r"request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)")
+
+
+APP_NOTE = "[Automatic"  # user-role messages written by this app, not by the user, start with this
+GAP_NOTE = ("[Automatic note from the app: earlier parts of this chat were left out to fit the model's memory. "
+            "Your working notes keep what matters. Carry on from where you are and don't start over; "
+            "read files again if you need their details.]")
+STEER_NOTE = "[The user sent this while you were working."
+
+
+def msgs_size(messages: list) -> int:
+    return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
+
+
+def fit_to_context(messages: list, need: int, have: int) -> int:
+    """The chat no longer fits the model's memory: shorten old tool output, drop the oldest messages, then drop
+    the oldest finished steps of the current job, until about half the memory is free again. Never drops the
+    system prompt, the current request or the newest steps. Changes `messages` in place; returns how many
+    messages were dropped, or -1 if it still can't fit."""
+    per_char = need / max(1, msgs_size(messages))  # tokens per character, measured from the server's own count
+    target = int(have * 0.5)
+
+    def text(m):
+        return m["content"] if isinstance(m.get("content"), str) else ""
+
+    def est():
+        return int(msgs_size(messages) * per_char)
+
+    def cut(i, head, tail):
+        c = text(messages[i])
+        if len(c) > head + tail + 250:
+            messages[i] = {**messages[i], "content": c[:head] + "\n...[left out to fit the model's memory; run the "
+                           "command or read the file again in smaller parts if needed]...\n" + c[-tail:]}
+
+    def request():  # index of the message the user is waiting on
+        return max((i for i, m in enumerate(messages) if m.get("role") == "user"
+                    and not text(m).startswith((APP_NOTE, STEER_NOTE))), default=0)
+
+    messages[:] = [m for m in messages if text(m) != GAP_NOTE]
+    tools = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    for i in tools[:-2]:
+        cut(i, 450, 150)
+    replies = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    for i in replies[:-1]:
+        messages[i] = shorten_calls(messages[i])
+    dropped = 0
+    while est() > target and request() > 1:  # whole older messages
+        del messages[1]
+        dropped += 1
+    while est() > target:  # oldest finished steps of the current job: a reply and its tool results
+        replies = [i for i, m in enumerate(messages) if m.get("role") == "assistant" and i > request()]
+        if len(replies) <= 2:
+            break
+        i = replies[0]
+        del messages[i]
+        dropped += 1
+        while i < len(messages) and (messages[i].get("role") in ("tool", "system") or text(messages[i]).startswith(APP_NOTE)):
+            del messages[i]
+            dropped += 1
+    if est() > target:  # what is left is big by itself
+        room = max(700, int(target / per_char * 0.4))
+        for i, m in enumerate(messages):
+            if m.get("role") == "tool":
+                cut(i, int(room * 0.7), int(room * 0.3))
+            elif m.get("role") == "assistant":
+                messages[i] = shorten_calls(m)
+                cut(i, 500, 2500)
+    if dropped:
+        messages.insert(request() + 1 if request() < len(messages) - 1 else max(1, request()), {"role": "user", "content": GAP_NOTE})
+    return dropped if est() <= have * 0.85 else -1
 
 
 # Messages the user sends while a reply is still running ("steering"), by run id.
@@ -588,7 +667,7 @@ def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
             else:
                 raise_backend_error(e.code, e.read().decode("utf-8", "replace"))
 
-    content, reasoning, calls, usage = [], [], {}, None
+    content, reasoning, calls, usage, cut_off = [], [], {}, None, False
     with resp as r:
         for raw in r:
             if should_stop and should_stop():
@@ -607,6 +686,7 @@ def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
                 usage = obj["usage"]
             for ch in obj.get("choices") or []:
                 d = ch.get("delta") or {}
+                cut_off = cut_off or ch.get("finish_reason") == "length"
                 think = d.get("reasoning_content") or d.get("reasoning")
                 if think:
                     reasoning.append(think)
@@ -632,7 +712,12 @@ def call_model(model, messages, effort, use_tools, on_event, should_stop=None):
             c = calls[k]
             c["id"] = c["id"] or f"call_{k}_{len(messages)}"
             msg["tool_calls"].append(c)
-    return msg, "".join(reasoning), usage
+            if cut_off:
+                try:
+                    json.loads(c["function"]["arguments"] or "{}")
+                except ValueError:
+                    raise BadToolCall("cut off in the middle of a tool call")
+    return msg, "".join(reasoning), {**(usage or {}), "cut_off": True} if cut_off else usage
 
 
 # ---------------------------------------------------------------- HTTP server
@@ -841,7 +926,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def inject(items):
             for it in items:
-                umsg = {"role": "user", "content": "[The user sent this while you were working. Take it into account, "
+                umsg = {"role": "user", "content": STEER_NOTE + " Take it into account, "
                         "then carry on or change course as they ask:]\n" + it["content"]}
                 messages.append(umsg)
                 emit("injected", id=it["id"], message=umsg)
@@ -849,7 +934,7 @@ class Handler(BaseHTTPRequestHandler):
             if not model:
                 models = list_models()
                 model = models[0] if models else ""
-            retried = warned_full = False
+            bad_calls = ctx_fixes = silent = 0  # failures in a row; any good step resets them
             tool_steps = 0
             for _ in (range(CFG["max_steps"]) if CFG["max_steps"] > 0 else itertools.count()):
                 inject(take_steered(run_id))
@@ -862,26 +947,65 @@ class Handler(BaseHTTPRequestHandler):
                     emit("interrupted")  # drop the half-finished step; the loop injects the new message and retries
                     continue
                 except BadToolCall:
-                    n_ctx = context_size()
-                    used = sum(len(json.dumps(m)) for m in messages) // 3  # rough token estimate
-                    if retried or (n_ctx and used > 0.8 * n_ctx):
-                        emit("error", text="The model's reply got cut off in the middle of a file action. "
-                             "This chat is probably too long for the model's memory: start a New chat "
-                             "(and for big files, ask it to write them in parts).")
+                    bad_calls += 1
+                    if bad_calls > 3:
+                        emit("error", text="The model's file action broke 4 times in a row, so it was stopped. "
+                             "Ask it to write big files in smaller parts.")
                         break
-                    retried = True
+                    n_ctx = context_size()
+                    used = msgs_size(messages) // 3  # rough token estimate
+                    if n_ctx and used > 0.5 * n_ctx:
+                        fit_to_context(messages, used, n_ctx)
                     emit("status", text="Model sent a broken file action, retrying…")
                     messages.append({"role": "system", "content":
                         "Your previous tool call was cut off and could not be parsed. Try again: keep each tool call "
                         "short. For long files use write_file for the first ~150 lines, then append_file for the rest."})
                     continue
+                except RuntimeError as e:
+                    full = CTX_FULL_RE.search(str(e))
+                    if not full or ctx_fixes >= 3:
+                        raise
+                    ctx_fixes += 1
+                    if fit_to_context(messages, int(full.group(1)), int(full.group(2))) < 0:
+                        emit("error", text="Even the newest message is too big for the model's memory. "
+                             "Start a New chat, or ask for smaller pieces of work.")
+                        break
+                    emit("status", text="Chat was too long for the model's memory: left out older parts and retrying…")
+                    continue
+                bad_calls = ctx_fixes = 0
                 n_ctx = context_size()
-                if n_ctx and usage and usage.get("prompt_tokens", 0) > 0.85 * n_ctx and not warned_full:
-                    warned_full = True
-                    emit("error", text="This chat is nearly full (the model's memory holds about "
-                         f"{n_ctx // 1000}K tokens). Start a New chat soon so replies don't get cut off.")
+                shown = msgs_size([asst])  # thinking isn't sent back to the model, so it doesn't count
+                total = (usage or {}).get("prompt_tokens", 0) + int((usage or {}).get("completion_tokens", 0) * shown / (shown + len(reasoning)))
+
+                def make_room(limit=0.8):
+                    """Free some memory before the chat fills it, so long jobs can go on without a limit."""
+                    need = int(total * msgs_size(messages) / max(1, size))
+                    if n_ctx and need > limit * n_ctx:
+                        emit("status", text="Making room in the model's memory…")
+                        fit_to_context(messages, need, n_ctx)
+
+                cut_off = bool(usage and usage.pop("cut_off", False))
+                if cut_off and not asst.get("tool_calls"):  # memory filled up mid-reply: make room, let it finish
+                    body = asst["content"].strip()
+                    silent = 0 if body else silent + 1
+                    if silent > 2 or (len(body) > 4000 and body.count(body[-60:]) > 30):
+                        if body:
+                            emit("message", message=asst, reasoning=reasoning, usage=usage)
+                        emit("error", text="The model got stuck repeating itself or thinking without answering, so it was stopped.")
+                        break
+                    size = msgs_size(messages + ([asst] if body else []))
+                    if body:
+                        messages.append(asst)
+                        emit("message", message=asst, reasoning=reasoning, usage=usage)
+                    messages.append({"role": "user", "content": APP_NOTE + " message from the app: your reply was cut off because "
+                                     "the memory was full. " + ("Continue exactly where it stopped, without repeating anything.]"
+                                     if body else "Answer now, with much less thinking.]")})
+                    make_room(0.5)
+                    continue
+                silent = 0
                 calls = asst.get("tool_calls") or []
                 messages.append(asst)
+                size = msgs_size(messages)
                 emit("message", message=asst, reasoning=reasoning, usage=usage)
                 if not calls:
                     late = take_steered(run_id, close=True)
@@ -912,6 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
                     tmsg = {"role": "tool", "tool_call_id": c.get("id", ""), "content": result}
                     messages.append(tmsg)
                     emit("tool", name=name, args=args if isinstance(args, dict) else {}, result=result, ok=ok, message=tmsg)
+                make_room()
             else:
                 emit("error", text=f"Stopped after {CFG['max_steps']} tool steps. Say \"continue\" to let it keep going "
                      "(or start the app with --max-steps 0 for no limit).")
