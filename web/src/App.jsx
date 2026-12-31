@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 import {
   ArrowUp, Square, Plus, FolderOpen, FolderPlus, FilePlus2, FilePen, FileText,
   MoveRight, ListTree, ChevronRight, Check, X, Sparkles, Brain, Cpu, AlertTriangle, Wrench, ChevronDown,
-  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload, HardDrive, NotebookPen,
+  Terminal, ScrollText, Zap, Paperclip, Loader2, Upload, HardDrive, NotebookPen, Copy,
 } from "lucide-react";
 
 const STORE = "omc-chat-v1";
@@ -516,8 +516,28 @@ function Assistant({ text, streaming }) {
       <Avatar />
       <div className={`prose-chat min-w-0 flex-1 pt-1 text-[15px] ${streaming ? "cursor-blink" : ""}`}>
         <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+        {!streaming && <CopyButton text={text} />}
       </div>
     </div>
+  );
+}
+
+function CopyButton({ text }) {
+  const [state, setState] = useState("");
+  useEffect(() => {
+    if (!state) return;
+    const t = setTimeout(() => setState(""), 2000);
+    return () => clearTimeout(t);
+  }, [state]);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); setState("done"); } catch { setState("failed"); }
+  };
+  return (
+    <button type="button" onClick={copy} title="Copy this answer"
+      className="-ml-2 flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-300">
+      {state === "done" ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+      <span aria-live="polite">{state === "done" ? "Copied" : state === "failed" ? "Couldn't copy" : "Copy"}</span>
+    </button>
   );
 }
 
