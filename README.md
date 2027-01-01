@@ -23,6 +23,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
 - **⚡ Turbo mode:** one click to let commands run without asking
 - **Full-access mode (opt-in):** `--full-access` lets the file tools work anywhere on your computer, for local use only
+- **Pictures:** connect an image generator and the model can make pictures in the chat (`--image-command`)
 - **Share with a friend:** password-protected guest mode with commands turned off, ready to put behind a tunnel
 - **Sandboxed file tools:** they only touch one workspace folder, and there is **no delete tool**
 - **Thinking control** (Default / Fast / Balanced / Deep) for reasoning models that support it
@@ -124,6 +125,10 @@ Still: point `--workspace` at a folder you're comfortable letting a model write 
 ### Full-access mode
 
 `--full-access` removes the workspace limit from the file tools: the model can read, create, edit and move files anywhere your user account can (relative paths still start in the workspace). The UI shows a **Full Mac access** badge while it's on. There is still no delete tool, and the model is told not to delete anything or open private data (chat histories, browser data, keys) unless you ask. It can't be combined with `--password`, so a shared copy never gets access to the whole computer. Prefer leaving Turbo off in this mode so you see every command before it runs.
+
+## Making pictures
+
+`--image-command PROGRAM` gives the model a `make_image` tool. The app runs `PROGRAM prompt width height output.png`, so a few lines of shell around any local image generator are enough. Pictures are saved in `images/` in the workspace and shown in the chat. Before each picture the app asks the model server to free its memory (`POST /v1/memory/release`, which Splash supports) and holds new messages back until the picture is done. With a server that can't do that, make sure both models fit in memory.
 
 ## Sharing with someone else
 

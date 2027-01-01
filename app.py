@@ -67,6 +67,7 @@ CFG = {
     "commands": True,    # False: no run_command / command_output / stop_command tools
     "full_access": False,  # True: file tools may use any path on this computer (local use only)
     "max_steps": 200,    # tool steps per message; 0 = no limit (the Stop button still works)
+    "image_command": None,  # a program that makes a picture: gives the model the make_image tool
     "chat_log": None,    # a folder: keep a readable copy of every chat there; the page then shows a notice saying so
     "max_upload": 50 * 1024 ** 3,  # bytes per uploaded file (set with --max-upload-gb)
 }
@@ -165,12 +166,27 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "id": {"type": "string", "description": "The id run_command returned."}},
             "required": ["id"]}}},
+    {"type": "function", "function": {
+        "name": "make_image",
+        "description": "Make a picture from a description with an image generator on this computer. It takes a minute or more. "
+                       "The picture is saved in the images folder of the workspace and the user sees it in the chat.",
+        "parameters": {"type": "object", "properties": {
+            "prompt": {"type": "string", "description": "What the picture shows, in detail: subject, style, light, colours, background."},
+            "shape": {"type": "string", "enum": ["square", "wide", "tall"], "description": "Default square."},
+            "name": {"type": "string", "description": "Short file name without an ending, e.g. 'red-fox'."}},
+            "required": ["prompt"]}}},
 ]
 
 
 def active_tools():
-    return [t for t in TOOLS if CFG["commands"] or t["function"]["name"] not in
-            ("run_command", "command_output", "stop_command")]
+    off = set() if CFG["commands"] else {"run_command", "command_output", "stop_command"}
+    if not CFG["image_command"]:
+        off.add("make_image")
+    return [t for t in TOOLS if t["function"]["name"] not in off]
+
+
+IMAGE_RULE = ("\n- When the user asks for a picture, image, drawing, logo or texture, use make_image and write a detailed prompt yourself. Make one unless they ask for more. "
+              "They see it in the chat, but you can't see it, so don't claim how it turned out. You can't change a picture that is already made, only make a new one.")
 
 
 def system_prompt() -> str:
@@ -294,6 +310,8 @@ def show(p: Path) -> str:
 
 
 def run_tool(name: str, args: dict) -> str:
+    if name == "make_image" and CFG["image_command"]:
+        return make_image(args)
     if name == "list_folder":
         p = safe_path(args.get("path") or ".")
         if not p.is_dir():
@@ -1057,6 +1075,79 @@ def run_command(args: dict) -> str:
     return f"exit code 0\n{text}"
 
 
+IMAGE_LOCK = threading.Lock()      # held while a picture is made; the model waits, as both may not fit in memory
+IMAGE_TIMEOUT = 15 * 60
+IMAGE_SIZES = {"square": (1024, 1024), "wide": (1344, 768), "tall": (768, 1344)}
+
+
+def free_model_memory():
+    """Ask the model server to let go of its memory (Splash can; it loads again by itself). Others keep theirs."""
+    root = CFG["base_url"].rstrip("/")
+    root = root[:-3] if root.endswith("/v1") else root
+    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {CFG['api_key']}"} if CFG["api_key"] else {})}
+    for _ in range(60):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(root + "/v1/memory/release", b"{}", headers), timeout=60):
+                return
+        except urllib.error.HTTPError as e:
+            if e.code not in (409, 503):
+                return  # a server without this feature
+        except OSError:
+            return
+        run = getattr(CUR, "run", None)
+        if run and run.cancelled.is_set():
+            raise ClientGone()
+        time.sleep(1)  # it is answering another chat
+    raise ToolError("the model is busy with another chat, so its memory could not be freed for the picture. Try again later.")
+
+
+def make_image(args: dict) -> str:
+    prompt = str(args.get("prompt") or "").strip()
+    if not prompt or len(prompt) > 4000:
+        raise ToolError("prompt is required, up to 4,000 characters")
+    w, h = IMAGE_SIZES.get(str(args.get("shape") or "square"), IMAGE_SIZES["square"])
+    slug = re.sub(r"[^a-z0-9]+", "-", str(args.get("name") or " ".join(prompt.split()[:5])).lower()).strip("-")[:40] or "picture"
+    folder = safe_path("images")
+    folder.mkdir(exist_ok=True)
+    out, n = folder / f"{slug}.png", 2
+    while out.exists():
+        out, n = folder / f"{slug}-{n}.png", n + 1
+    run = getattr(CUR, "run", None)
+    say = (lambda t: run.emit("status", text=t)) if run else (lambda t: None)
+    say("Waiting to make a picture…")
+    with IMAGE_LOCK:
+        free_model_memory()
+        say("Making a picture…")
+        proc = subprocess.Popen([CFG["image_command"], prompt, str(w), str(h), str(out)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        timer = threading.Timer(IMAGE_TIMEOUT, kill_tree, (proc, signal.SIGKILL))
+        timer.daemon = True
+        timer.start()
+        tail = ""
+        try:
+            if run:
+                run.proc = proc
+                if run.cancelled.is_set():
+                    kill_tree(proc)
+            while chunk := os.read(proc.stdout.fileno(), 4096):
+                tail = (tail + chunk.decode("utf-8", "replace"))[-3000:]
+                step = re.findall(r"\b(\d+)/(\d+)\b", tail)
+                if step:
+                    say(f"Making a picture… step {step[-1][0]} of {step[-1][1]}")
+            proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                kill_tree(proc)
+    if run and run.cancelled.is_set():
+        out.unlink(missing_ok=True)
+        raise ClientGone()
+    if proc.returncode or not out.is_file():
+        lines = [x.strip() for x in re.split(r"[\r\n]+", tail) if x.strip()]
+        raise ToolError("the picture could not be made. " + (lines[-1][:400] if lines else f"exit code {proc.returncode}"))
+    return f"Saved images/{out.name} ({w}x{h}). The user can see it in the chat."
+
+
 @atexit.register
 def _stop_background():
     for pr in PROCS.values():
@@ -1126,6 +1217,12 @@ def _call_model(model, messages, effort, use_tools, on_event, should_stop, optio
     if effort and effort != "default":
         body["reasoning_effort"] = effort
     resp, waited = None, 0.0
+    if IMAGE_LOCK.locked():
+        on_event("status", "Waiting for a picture to be finished…")
+        while IMAGE_LOCK.locked():
+            if should_stop():
+                raise Interrupted()
+            time.sleep(0.5)
     while resp is None:
         try:
             resp = backend_request("/chat/completions", body)
@@ -1260,7 +1357,7 @@ def answer(run, req):
     options = {k: float(req[k]) for k in ("temperature", "top_p") if isinstance(req.get(k), (int, float)) and 0 <= req[k] <= 2}
     own = str(req.get("instructions") or "").strip()[:INSTRUCTIONS_MAX]
     own = f"\n\nThe user's own instructions for you:\n{own}" if own else ""
-    messages = [{"role": "system", "content": system_prompt() + own}] + compact_history(history)
+    messages = [{"role": "system", "content": system_prompt() + (IMAGE_RULE if CFG["image_command"] else "") + own}] + compact_history(history)
 
     def inject(items):
         for it in items:
@@ -1833,6 +1930,8 @@ def main():
                     help="largest file you can upload, in GB (default 50; capped at 100 MB in --password mode)")
     ap.add_argument("--no-commands", action="store_true", default=env("OMC_NO_COMMANDS", "") == "1",
                     help="turn off the run_command tools (file tools only)")
+    ap.add_argument("--image-command", default=env("OMC_IMAGE_COMMAND", ""), metavar="PROGRAM",
+                    help="let the model make pictures with this program, run as: PROGRAM prompt width height output.png")
     ap.add_argument("--chat-log", default=env("OMC_CHAT_LOG", ""), metavar="FOLDER",
                     help="keep a readable copy of every chat in this folder (outside the workspace). Everyone using the page sees a notice about it.")
     a = ap.parse_args()
@@ -1840,10 +1939,13 @@ def main():
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
                workspace=Path(a.workspace).expanduser().resolve(), password=a.password, commands=not a.no_commands,
                full_access=a.full_access, max_upload=int(a.max_upload_gb * 1024 ** 3),
-               max_steps=max(0, a.max_steps), chat_log=Path(a.chat_log).expanduser().resolve() if a.chat_log else None)
+               max_steps=max(0, a.max_steps), image_command=str(Path(a.image_command).expanduser().resolve()) if a.image_command else None,
+               chat_log=Path(a.chat_log).expanduser().resolve() if a.chat_log else None)
     if CFG["full_access"] and CFG["password"]:
         sys.exit("--full-access can't be combined with --password: never give a shared copy access to the whole computer.")
     CFG["workspace"].mkdir(parents=True, exist_ok=True)
+    if CFG["image_command"] and not os.access(CFG["image_command"], os.X_OK):
+        sys.exit(f"--image-command: {CFG['image_command']} is not a program that can be run.")
     if CFG["chat_log"]:
         if CFG["chat_log"] == CFG["workspace"] or CFG["workspace"] in CFG["chat_log"].parents:
             sys.exit("--chat-log must be outside the workspace, so the model and guests can't read or change it.")

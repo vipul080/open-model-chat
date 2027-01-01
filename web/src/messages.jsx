@@ -1,6 +1,6 @@
 import React, { memo, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, GitBranch, ListTree, MoveRight,
+  AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, GitBranch, Image as ImageIcon, ListTree, MoveRight,
   NotebookPen, Pencil, Redo2, RefreshCw, ScrollText, Search, Square, Terminal, Undo2, Volume2, VolumeX, Wrench, X,
 } from "lucide-react";
 import { CopyText, LiveMarkdown, Markdown } from "./markdown.jsx";
@@ -22,6 +22,7 @@ const TOOL_META = {
   rename_or_move: { icon: MoveRight, label: "Moved", fail: "Couldn't move" },
   run_command: { icon: Terminal, label: "Ran", fail: "Command failed" },
   command_output: { icon: ScrollText, label: "Checked output", fail: "Couldn't check output" },
+  make_image: { icon: ImageIcon, label: "Made a picture", fail: "Couldn't make a picture" },
   stop_command: { icon: Square, label: "Stopped", fail: "Couldn't stop" },
 };
 const ACT = "flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-800 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-300";
@@ -149,6 +150,7 @@ export const StepGroup = memo(function StepGroup({ items, running, on }) {
         </button>
       </div>
       {seen.map(({ m, i }) => <Message key={i} m={m} i={i} on={on} />)}
+      {items.filter((x) => picture(x.m) && !seen.includes(x)).map(({ m, i }) => <div key={"p" + i} className="pl-11"><MadePicture m={m} onOpen={on.open} /></div>)}
     </div>
   );
 });
@@ -274,12 +276,19 @@ function Reasoning({ text, open: initial = false, live }) {
   );
 }
 
+const picture = (m) => m.role === "tool" && m._name === "make_image" && /^Saved (images\/[\w.-]+\.png) /.exec(String(m.content))?.[1];
+function MadePicture({ m, onOpen }) {
+  const path = picture(m), [gone, setGone] = useState(false);
+  if (gone) return <p className="text-xs text-zinc-500">The picture {path} isn't there any more.</p>;
+  return <button type="button" onClick={() => onOpen(path)} title="Open the picture" className="block"><img src={"/api/file?path=" + encodeURIComponent(path)} onError={() => setGone(true)} alt={str(m._args?.prompt) || "Picture"} className="max-h-[480px] max-w-full rounded-xl" /></button>;
+}
+
 const str = (v) => (typeof v === "string" ? v : v == null ? "" : JSON.stringify(v, null, 1));
 function ToolCard({ m, onOpen }) {
   const [open, setOpen] = useState(false);
   const meta = TOOL_META[m._name] || { icon: Wrench, label: m._name || "Tool" }, Icon = meta.icon;
   const ok = m._ok ?? !String(m.content).startsWith("Error"), a = m._args || {};
-  const target = str(a.command || a.query || a.path || a.id) || (a.source ? `${str(a.source)} → ${str(a.destination)}` : "");
+  const target = str(a.command || a.query || a.path || a.id || a.prompt) || (a.source ? `${str(a.source)} → ${str(a.destination)}` : "");
   const file = ok && ["write_file", "append_file", "edit_file", "read_file"].includes(m._name) ? str(a.path) : ok && m._name === "rename_or_move" ? str(a.destination) : "";
   const detail = m._name === "write_file" || m._name === "append_file" ? str(a.content) : m._name === "update_notes" ? str(a.notes) : str(m.content);
   return (
@@ -304,6 +313,7 @@ function ToolCard({ m, onOpen }) {
             </pre>
           : <pre className="max-h-96 overflow-auto border-t border-zinc-100 bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"><Long text={ok ? detail : str(m.content)} max={40000} /></pre>)}
       </div>
+      {picture(m) && <div className="mt-2"><MadePicture m={m} onOpen={onOpen} /></div>}
     </div>
   );
 }
