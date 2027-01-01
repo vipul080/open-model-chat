@@ -50,7 +50,7 @@ APPROVAL_WAIT = 600    # seconds to wait for the user to click Allow / Deny
 APPROVAL_WAIT_LONG = 12 * 3600  # the same, for replies that keep going while the page is closed
 SHARED_GRACE = 60      # in shared mode, a reply nobody is watching stops after this many seconds
 KEEP_RUNS = 50         # finished replies kept in memory for pages that come back later
-API = 2                # raised when the page needs something new from this server
+API = 3                # raised when the page needs something new from this server
 LOG_DIR = Path(tempfile.gettempdir()) / "open-model-chat"
 PROCS = {}             # background process id -> {"proc", "log", "command"}
 PENDING = {}           # approval id -> {"event", "allow"}
@@ -602,6 +602,55 @@ def undo_change(cid, redo=False):
             p.write_bytes(data)
     rec["undone"] = not redo
     note.write_text(json.dumps(rec), "utf-8")
+
+
+# ---------------------------------------------------------------- voice
+# Speech to text with the recogniser built into macOS 26 and later, through voice.swift. What you say stays on this Mac.
+
+VOICE_SRC = HERE / "voice.swift"
+VOICE_MAX = 30 * 1024 * 1024  # bytes of sound for one thing said
+VOICE_LOCK = threading.Lock()
+_VOICE = {"ok": None}
+
+
+def voice_possible() -> bool:
+    """Whether this computer can do it at all. Never for a shared copy: that would be someone else's voice on your Mac."""
+    if _VOICE["ok"] is None:
+        ok = sys.platform == "darwin" and VOICE_SRC.is_file()
+        if ok:
+            try:  # Python's own answer can be wrong here: older builds are told an older version
+                v = subprocess.run(["/usr/bin/sw_vers", "-productVersion"], capture_output=True, text=True, timeout=10).stdout
+                # without the developer tools, /usr/bin/swiftc only opens a window that offers to install them
+                ok = int(v.split(".")[0]) >= 26 and subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0
+            except (OSError, ValueError, subprocess.SubprocessError):
+                ok = False
+        _VOICE["ok"] = ok
+    return _VOICE["ok"] and not CFG["password"]
+
+
+def voice(*args, timeout=90) -> dict:
+    """Run the voice helper, building it first if this version hasn't been built yet."""
+    if not voice_possible():
+        raise ToolError("Voice needs a Mac with macOS 26 or later and Apple's command line tools (xcode-select --install).")
+    exe = Path.home() / "Library" / "Caches" / "open-model-chat" / ("voice-" + hashlib.sha256(VOICE_SRC.read_bytes()).hexdigest()[:16])
+    try:
+        with VOICE_LOCK:
+            if not exe.is_file():
+                exe.parent.mkdir(parents=True, exist_ok=True)
+                part = exe.with_name(f"{exe.name}.{os.getpid()}.part")
+                r = subprocess.run(["/usr/bin/swiftc", "-parse-as-library", "-O", str(VOICE_SRC), "-o", str(part)], capture_output=True, text=True, timeout=300)
+                if r.returncode:
+                    raise ToolError("The voice helper couldn't be built: " + r.stderr.strip()[-300:])
+                os.replace(part, exe)
+        r = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=timeout)
+        out = json.loads(r.stdout)
+    except subprocess.TimeoutExpired:
+        raise ToolError("That took too long.")
+    except (OSError, ValueError):
+        raise ToolError("The voice helper stopped working.")
+    if out.get("error"):
+        raise ToolError(out["error"])
+    return out
 
 
 # ---------------------------------------------------------------- shell commands
@@ -1319,6 +1368,11 @@ def browse_path(rel) -> Path:
     return full
 
 
+def file_version(p: Path) -> str:
+    st = p.stat()
+    return f"{st.st_mtime_ns}-{st.st_size}"
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -1443,6 +1497,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._files(query)
         if url.path == "/api/file":
             return self._file(query)
+        if url.path == "/api/find":
+            return self._find((query.get("q") or [""])[0])
+        if url.path == "/api/voice":
+            try:
+                return self._json(voice("list"))
+            except ToolError as e:
+                return self._json({"error": str(e), "languages": []})
         if url.path == "/api/notes":
             cid = (query.get("chat") or [""])[0]
             return self._json({"notes": read_notes(cid)})
@@ -1455,7 +1516,7 @@ class Handler(BaseHTTPRequestHandler):
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
-                               "shared": bool(CFG["password"]), "full_access": CFG["full_access"],
+                               "voice": voice_possible(), "shared": bool(CFG["password"]), "full_access": CFG["full_access"],
                                "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
@@ -1479,6 +1540,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?")[0] == "/api/upload":
             return self._upload()
+        if self.path.split("?")[0] == "/api/voice":
+            return self._voice()
+        if self.path == "/api/save":
+            return self._save()
         if self.path == "/api/steer":
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -1560,6 +1625,78 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             run.unsubscribe(q)
 
+    def _voice(self):
+        """Turn a recording (WAV, as the request body) into text: POST /api/voice?lang=en_IN. With &install=1, get that language instead."""
+        query = parse_qs(urlsplit(self.path).query)
+        lang = (query.get("lang") or [""])[0]
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = -1
+        if not 0 <= length <= VOICE_MAX or not re.fullmatch(r"[a-z]{2,3}(_[A-Z]{2})?", lang):
+            return self._json({"error": "bad request"}, 400)
+        tmp = None
+        try:
+            if query.get("install"):
+                return self._json(voice("install", lang, timeout=1800))
+            data = self.rfile.read(length)
+            if data[:4] != b"RIFF":
+                raise ToolError("That isn't a sound recording.")
+            fd, tmp = tempfile.mkstemp(suffix=".wav")
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            return self._json({"text": voice("text", tmp, lang).get("text", "")})
+        except ToolError as e:
+            return self._json({"error": str(e)})
+        finally:
+            if tmp:
+                os.unlink(tmp)  # recordings are never kept
+
+    def _find(self, q):
+        """Files in the workspace whose path contains every word of q, for @ in the message box."""
+        words, ws, found, seen = q.lower().split(), CFG["workspace"], [], 0
+        for folder, dirs, names in os.walk(ws):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("node_modules", "__pycache__", "venv"))
+            for n in names:
+                seen += 1
+                rel = os.path.relpath(os.path.join(folder, n), ws)
+                if not n.startswith(".") and all(w in rel.lower() for w in words):
+                    found.append(rel)
+            if seen > 50_000 or len(found) > 5000:
+                break
+
+        def rank(rel):  # names that start with what you typed, then names that contain it, then newest
+            name, first = os.path.basename(rel).lower(), words[0] if words else ""
+            try:
+                at = os.stat(ws / rel).st_mtime
+            except OSError:
+                at = 0
+            return (not name.startswith(first), first not in name, -at)
+        self._json({"files": sorted(found, key=rank)[:12]})
+
+    def _save(self):
+        """Save a text file you edited in the Files panel. Refused if it changed after you opened it."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if length > 4 * 1024 * 1024:
+                return self._json({"error": "That's too big to save from here."}, 413)
+            req = json.loads(self.rfile.read(length))
+            p, text = browse_path(req["path"]), req["content"]
+            if not p.is_file() or not isinstance(text, str):
+                raise ToolError("This file is no longer there.")
+            if file_version(p) != req.get("version"):
+                return self._json({"error": "This file changed after you opened it, so it wasn't saved. Copy your text, then refresh.", "stale": True}, 409)
+            if b"\r\n" in p.read_bytes()[:65536]:  # the page only has plain line ends: keep the file's own
+                text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+            _, change = run_tracked("write_file", {"path": str(p), "content": text})
+            return self._json({"ok": True, "version": file_version(p), "change": (change or {}).get("id")})
+        except ToolError as e:
+            return self._json({"error": str(e)}, 400)
+        except OSError as e:
+            return self._json({"error": f"The file couldn't be saved ({e.strerror})."}, 500)
+        except Exception:
+            return self._json({"error": "bad request"}, 400)
+
     def _files(self, query):
         """List a workspace folder, for the Files panel."""
         try:
@@ -1585,7 +1722,7 @@ class Handler(BaseHTTPRequestHandler):
             p = browse_path((query.get("path") or [""])[0])
             if not p.is_file():
                 raise ToolError("not a file")
-            size = p.stat().st_size
+            size, ver = p.stat().st_size, file_version(p)
             f = open(p, "rb")
         except (OSError, ValueError, ToolError) as e:
             return self._json({"error": str(e)}, 404)
@@ -1605,6 +1742,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", MEDIA.get(p.suffix.lower(), "text/plain; charset=utf-8"))
             self.send_header("Content-Length", str(end - start + 1))
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("X-File-Version", ver)
             if part:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.send_header("X-Content-Type-Options", "nosniff")

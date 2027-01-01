@@ -10,6 +10,8 @@ import { SearchBox, Sidebar } from "./sidebar.jsx";
 import { SettingsBox } from "./settings.jsx";
 import { Panel } from "./panel.jsx";
 import { Orb } from "./orb.jsx";
+import { VoiceMode } from "./voicemode.jsx";
+import { closeVoice, dictate, openVoice, stopDictating, useVoice } from "./voice.js";
 import { Menu, MenuItem, Toasts, keyName, modKey } from "./ui.jsx";
 
 const SUGGESTIONS = [
@@ -42,7 +44,7 @@ export default function App() {
 
 function Main({ s }) {
   const { prefs, info, chats } = S;
-  const chat = chatOf(s.id);
+  const chat = chatOf(s.id), voice = useVoice();
   const [, redraw] = useState(0);
   const setDraft = (v) => { s.draft = v; redraw((n) => n + 1); };
   const setFiles = (f) => { s.files = f(s.files); redraw((n) => n + 1); };
@@ -79,11 +81,16 @@ function Main({ s }) {
       content = `${ask}\n\n[Attached files, saved in the workspace: ${done.map((f) => `${f.path} (${fmtSize(f.size)}${f.text ? "" : ", binary"})`).join(", ")}]`;
       if (!prefs.tools) for (const f of done) if (f.inline != null) content += `\n\n--- ${f.name} ---\n\`\`\`\n${f.inline}\n\`\`\``;
     }
-    s.draft = ""; s.files = []; stick.current = true;
+    s.draft = ""; s.files = []; stick.current = true; stopDictating();
     if (s.busy) steer(s, { id: newId(), content, text: ask, files: list });
     else send(s, { role: "user", content, ...(list.length ? { _files: list, _text: ask } : {}) });
     redraw((n) => n + 1);
   };
+  const startDictating = async () => {
+    const error = await dictate((t) => { s.draft += (s.draft && !/\s$/.test(s.draft) ? " " : "") + t; redraw((n) => n + 1); });
+    if (error) toast(error); else if (error === "") taRef.current?.focus();
+  };
+  useEffect(() => () => stopDictating(), [s.id]);
   async function addFiles(list) {
     const max = info.max_upload || 50 * 1073741824;
     for (const file of Array.from(list || [])) {
@@ -122,6 +129,7 @@ function Main({ s }) {
   // keyboard
   const keys = useRef(null);
   keys.current = (e) => {
+    if (voice.open) { if (e.key === "Escape" && !box) closeVoice(); return; }
     if (modKey(e) && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === "k" && !e.shiftKey) { e.preventDefault(); setBox(box === "search" ? "" : "search"); }
@@ -205,11 +213,12 @@ function Main({ s }) {
         <div className="relative">
           {far && <button onClick={() => { stick.current = true; toEnd(); }} aria-label="Jump to the newest message" className="absolute -top-10 left-1/2 z-10 grid h-8 w-8 -translate-x-1/2 place-items-center rounded-full border border-zinc-200 bg-white shadow-md hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800"><ArrowDown size={16} /></button>}
           <Composer s={s} draft={s.draft} setDraft={setDraft} prefs={prefs} info={info} used={used} taRef={taRef} onSend={() => sendNow()} onStop={() => { stop(s); taRef.current?.focus(); }}
-            onAddFiles={addFiles} onRemoveFile={(id) => { xhrs[id]?.abort(); setFiles((fs) => fs.filter((f) => f.id !== id)); }}
+            onAddFiles={addFiles} onDictate={startDictating} onVoice={openVoice} onRemoveFile={(id) => { xhrs[id]?.abort(); setFiles((fs) => fs.filter((f) => f.id !== id)); }}
             onEditLast={() => { for (let i = s.msgs.length - 1; i >= 0; i--) if (s.msgs[i].role === "user") return setEditAt(i); }} />
         </div>
       </div>
       {view && <Panel view={view} setView={setView} notes={s.notes} stamp={stamp} />}
+      {voice.open && <VoiceMode s={s} onSettings={() => setBox("settings")} />}
       {box === "search" && <SearchBox onClose={() => { setBox(""); taRef.current?.focus(); }} />}
       {box === "settings" && <SettingsBox prefs={prefs} info={info} onClose={() => setBox("")} onExportAll={exportAll} />}
       <Toasts list={S.toasts} />

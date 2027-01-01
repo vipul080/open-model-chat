@@ -1,10 +1,11 @@
 import React, { memo, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, GitBranch, ListTree, MoveRight,
-  NotebookPen, Pencil, Redo2, RefreshCw, ScrollText, Search, Square, Terminal, Undo2, Wrench, X,
+  NotebookPen, Pencil, Redo2, RefreshCw, ScrollText, Search, Square, Terminal, Undo2, Volume2, VolumeX, Wrench, X,
 } from "lucide-react";
 import { CopyText, LiveMarkdown, Markdown } from "./markdown.jsx";
 import { Orb } from "./orb.jsx";
+import { readAloud, useVoice } from "./voice.js";
 import { byFile, shown, splitThink } from "./history.js";
 
 export const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
@@ -56,6 +57,7 @@ export const Message = memo(function Message({ m, i, busy, last, startEdit, on }
             {text && <div className="prose-chat text-[15px]">{text.length > 200000 ? <div className="whitespace-pre-wrap"><Long text={text} max={50000} /></div> : <Markdown text={text} onPreview={on.preview} />}</div>}
             <div className="-ml-2 mt-1.5 flex flex-wrap items-center gap-0.5">
               {text && <CopyText text={text} className={ACT} />}
+              {text && "speechSynthesis" in window && <ReadAloud text={text} />}
               {last && <button onClick={() => on.again(i)} disabled={busy} title="Answer again. This answer is kept as another version." className={ACT}><RefreshCw size={13} /> Try again</button>}
               <span className="px-2 text-xs text-zinc-500">
                 {m._stopped ? "Stopped" : u?.completion_tokens ? `${u.tps ? `${Math.round(u.tps)} tokens/s · ` : ""}${u.completion_tokens.toLocaleString()} tokens` : ""}
@@ -68,6 +70,11 @@ export const Message = memo(function Message({ m, i, busy, last, startEdit, on }
     </div>
   );
 });
+
+function ReadAloud({ text }) {
+  const on = useVoice().reading === text;
+  return <button onClick={() => readAloud(text, text)} aria-pressed={on} title={on ? "Stop reading" : "Read this answer out loud"} className={ACT}>{on ? <VolumeX size={13} /> : <Volume2 size={13} />} {on ? "Stop" : "Listen"}</button>;
+}
 
 function UserMessage({ m, i, busy, startEdit, on }) {
   const [draft, setDraft] = useState(null);
@@ -227,7 +234,7 @@ export function LiveTurn({ live, since, onDecide, onPreview }) {
   );
 }
 
-function ApprovalCard({ ev, onDecide }) {
+export function ApprovalCard({ ev, onDecide }) {
   const a = ev.args || {};
   return (
     <div className="pl-11">

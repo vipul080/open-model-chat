@@ -8,10 +8,13 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Replies keep going** when you refresh, close the page or open another chat, and are there when you come back
 - **See and undo file changes:** after each reply, a list of the files it changed, line by line, with Undo and Redo for one file or all of them
 - **Branch** from any answer to try another direction in a new chat
+- **Voice mode:** talk with the model and hear its answers as they're written. Tap the orb to interrupt. Commands still need a click. Speech is recognised on your own Mac (macOS 26 or later), never in the cloud
+- **Dictate** into the message box, and have any answer **read out loud**
+- **Mention files:** type `@` and part of a name to point the model at a file
 - **Edit and try again:** change a message or ask for another answer; every version is kept (‹ 2 / 3 ›)
 - **Readable answers:** Markdown, tables, maths and highlighted code, with copy, save and wrap on every code block
 - **Preview** HTML and SVG the model writes, in a sealed frame
-- **Files panel:** browse, read, play and download what's in the workspace
+- **Files panel:** browse, read, edit, play and download what's in the workspace
 - **Speed and memory:** tokens per second under each answer, and a meter for how full the model's memory is
 - **Your own instructions**, saved prompts (type `/`), creativity, notifications and keyboard shortcuts
 - **Model menu** filled from whatever your server has loaded
@@ -86,6 +89,8 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 
 **Notes.** The model keeps working notes for each chat with an `update_notes` tool (goal, checklist, facts it has verified, next step). The app shows the latest notes to the model at every step and reminds it to start notes on multi-step tasks, which keeps it on track and cuts down on made-up details. Click the **Notes** button at the top to see them; they are saved in `.chat-notes/` in the workspace.
 
+**Voice.** Talking needs macOS 26 or later and Apple's command line tools (`xcode-select --install`). The first time, the app builds a small helper from `voice.swift` into `~/Library/Caches/open-model-chat`; it uses the speech recogniser built into macOS, so recordings stay on the Mac and are deleted right after they are written down. Your browser will ask for the microphone. Choose the language and the voice in **Settings → Voice**; a language your Mac doesn't have yet is downloaded from Apple when you press its button. Reading answers out loud uses the voices installed on your computer and works on any system. Voice is off in password mode.
+
 **Where chats are kept.** Chats are stored in your browser (IndexedDB) for the address you open, so another browser, or `localhost` instead of `127.0.0.1`, has its own list. **Settings → Export all** saves every chat to one file; do that before clearing browser data.
 
 **Replies run in the app, not in the page.** Refresh, close the tab or switch chats and the reply carries on; the page picks it up again when it's back. A command that needs your OK waits for you. **Stop** (or Esc) ends the reply right away and keeps what was written. Restarting the app does end a running reply. In `--password` mode a reply stops one minute after its reader leaves.
@@ -149,6 +154,7 @@ A colour theme is one line in `web/src/index.css` (two hues, a strength and a gr
 
 ```
 app.py          backend: tool loop, file and command tools, approvals, guest/password mode, streaming proxy, serves web/dist
+voice.swift     speech to text on a Mac, built and run by app.py when voice is used
 run.sh          builds the UI on first run and after an update, then starts app.py
 web/src/        the React UI: store.js (chats and running replies), App.jsx (layout), and one file per part
 ```

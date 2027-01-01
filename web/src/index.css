@@ -96,7 +96,20 @@ textarea:focus-visible, input:focus-visible { outline: none; }
 .orbit-glow { box-shadow: 0 0 34px theme("colors.accent.500 / 32%"); }
 .orbit-on { opacity: 1; } .orbit-on::before { animation: turn 4s linear infinite; }
 
+/* Voice mode: the orb grows with your voice, and breathes while the model talks. */
+.sky-voice .horizon { top: 78%; }
+.voice-orb { --lv: 0; position: relative; display: grid; place-items: center; width: 176px; height: 176px; border-radius: 50%; outline-offset: 14px; }
+.voice-orb .orb { transform: scale(calc(1 + var(--lv) * 0.16)); transition: transform 0.09s linear, filter 0.4s; }
+.halo { position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid theme("colors.glow.400 / 70%"); opacity: calc(var(--lv) * 0.9); transform: scale(calc(1.05 + var(--lv) * 0.25)); transition: transform 0.12s linear, opacity 0.12s; }
+.halo-2 { border-color: theme("colors.accent.400 / 60%"); transform: scale(calc(1.08 + var(--lv) * 0.42)); transition-duration: 0.22s; }
+.voice-paused .orb { filter: saturate(0.35) brightness(0.75); }
+.voice-speaking .orb { animation: breathe 1.5s ease-in-out infinite alternate; }
+.voice-speaking .halo { animation: wave 1.9s ease-out infinite; } .voice-speaking .halo-2 { animation-delay: 0.9s; }
+@keyframes breathe { to { transform: scale(1.07); } }
+@keyframes wave { from { transform: scale(1); opacity: 0.7; } to { transform: scale(1.5); opacity: 0; } }
+[data-still] .voice-orb * { animation: none !important; }
+
 .rise { animation: rise 0.28s cubic-bezier(0.2, 0.8, 0.3, 1); }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 [data-still] .orb i::before, [data-still] .orbit::before, [data-still] .rise { animation: none; }
-@media (prefers-reduced-motion: reduce) { .orb i::before, .orbit::before, .rise, .cursor-blink > ::after { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .orb i::before, .orbit::before, .voice-orb *, .rise, .cursor-blink > ::after { animation: none !important; } }

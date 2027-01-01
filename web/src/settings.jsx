@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Download, Plus, Trash2, X } from "lucide-react";
 import { S, removeAll, setPrefs, toast } from "./store.js";
 import { Orb } from "./orb.jsx";
+import { VoiceSettings } from "./voicemode.jsx";
 import { keyName } from "./ui.jsx";
 
 const field = "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-accent-400 dark:border-zinc-700 dark:bg-zinc-950";
@@ -63,6 +64,7 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
             <div className="mt-3"><Switch title="Set the creativity myself" hint={temp == null ? "The model server's own setting is used" : `Temperature ${temp.toFixed(1)}: lower is steadier, higher is more varied`} on={temp != null} set={(v) => setPrefs({ temperature: v ? 0.7 : null })} /></div>
             {temp != null && <input type="range" min="0" max="1.5" step="0.1" value={temp} aria-label="Temperature" onChange={(e) => setPrefs({ temperature: Number(e.target.value) })} className="w-full accent-accent-600" />}
           </Section>
+          {"speechSynthesis" in window && <Section title="Voice"><VoiceSettings canTalk={!!info.voice} /></Section>}
           <Section title="Saved prompts">
             <p className="mb-2 text-xs text-zinc-500">Type / in an empty message box to use one.</p>
             {prompts.map((p, i) => (
@@ -87,7 +89,7 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
           </Section>
           <Section title="Keyboard">
             <dl className="grid grid-cols-[1fr_auto] gap-y-1.5 text-sm">
-              {[["Search chats", keyName("K")], ["New chat", keyName("O", true)], ["Show or hide the chat list", keyName("B")], ["Stop the reply", "Esc"], ["Use a saved prompt", "/"], ["Edit your last message", "↑ in an empty box"]].map(([a, b]) => (
+              {[["Search chats", keyName("K")], ["New chat", keyName("O", true)], ["Show or hide the chat list", keyName("B")], ["Stop the reply", "Esc"], ["Use a saved prompt", "/"], ["Mention a file", "@"], ["Edit your last message", "↑ in an empty box"]].map(([a, b]) => (
                 <React.Fragment key={a}><dt className="text-zinc-600 dark:text-zinc-400">{a}</dt><dd><kbd className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-xs dark:bg-zinc-800">{b}</kbd></dd></React.Fragment>
               ))}
             </dl>

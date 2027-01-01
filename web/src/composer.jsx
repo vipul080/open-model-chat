@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowUp, Brain, Check, ChevronDown, FileText, Loader2, Paperclip, Square, Wrench, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowUp, AudioLines, Brain, Check, ChevronDown, FileText, Loader2, Mic, Paperclip, Square, Wrench, X, Zap } from "lucide-react";
 import { fmtSize } from "./messages.jsx";
 import { setPrefs } from "./store.js";
+import { useVoice } from "./voice.js";
 import { Menu, MenuItem, modKey } from "./ui.jsx";
 
 const EFFORT = [["default", "Default", "Whatever the model normally does"], ["off", "Fast", "Answer without thinking first"], ["low", "Balanced", "Think a little"], ["high", "Deep", "Think longest, for hard problems"]];
@@ -23,7 +24,7 @@ function Meter({ used, max }) {
   );
 }
 
-export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend, onStop, onAddFiles, onRemoveFile, onEditLast }) {
+export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend, onStop, onAddFiles, onRemoveFile, onEditLast, onDictate, onVoice }) {
   const pickRef = useRef(null), [at, setAt] = useState(0), [hide, setHide] = useState(false);
   const { files, busy, pending } = s, commands = info.commands !== false;
   const uploading = files.some((f) => f.status === "uploading");
@@ -33,8 +34,29 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
   const found = q == null || hide ? [] : prefs.prompts.filter((p) => p.text.trim() && (p.name || p.text).toLowerCase().includes(q.trim().toLowerCase()));
   useEffect(() => { setAt(0); if (q == null) setHide(false); }, [q]);
   const use = (p) => { setDraft(p.text); taRef.current?.focus(); };
+  // @ and part of a name: files in the workspace
+  const v = useVoice(), [caret, setCaret] = useState(0), [hits, setHits] = useState(null), [shut, setShut] = useState("");
+  const tag = prefs.tools && (info.api || 1) >= 3 ? /(?:^|[\s(])@([^\s@`]{0,80})$/.exec(draft.slice(0, caret))?.[1] : undefined, where = tag == null ? "" : `${caret - tag.length}`;
+  useEffect(() => {
+    if (tag == null || shut === where) { setHits(null); return; }
+    let live = true;
+    const t = setTimeout(() => fetch("/api/find?q=" + encodeURIComponent(tag)).then((r) => r.json()).then((j) => { if (live) { setHits(j.files || []); setAt(0); } }).catch(() => {}), 80);
+    return () => { live = false; clearTimeout(t); };
+  }, [tag, where, shut]);
+  const files_ = tag != null && shut !== where ? hits : null;
+  const mention = (p) => {
+    const a = caret - tag.length - 1, put = "`" + p + "` ";
+    setDraft(draft.slice(0, a) + put + draft.slice(caret).replace(/^ /, "")); setHits(null); setCaret(a + put.length);
+    requestAnimationFrame(() => { const t = taRef.current; t?.focus(); t?.setSelectionRange(a + put.length, a + put.length); });
+  };
   const key = (e) => {
     if (e.nativeEvent.isComposing) return;
+    if (files_?.length) {
+      if (e.key === "ArrowDown") { e.preventDefault(); return setAt((at + 1) % files_.length); }
+      if (e.key === "ArrowUp") { e.preventDefault(); return setAt((at + files_.length - 1) % files_.length); }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") { e.preventDefault(); return mention(files_[Math.min(at, files_.length - 1)]); }
+    }
+    if (files_ && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); return setShut(where); }
     if (found.length) {
       if (e.key === "ArrowDown") { e.preventDefault(); return setAt((at + 1) % found.length); }
       if (e.key === "ArrowUp") { e.preventDefault(); return setAt((at + found.length - 1) % found.length); }
@@ -68,6 +90,16 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
               {!found.length && <p className="px-3 py-2 text-xs text-zinc-500">{prefs.prompts.length ? "No saved prompt matches." : "No saved prompts yet. Add some in Settings."}</p>}
             </div>
           )}
+          {files_ && (
+            <div role="listbox" aria-label="Files in the workspace" className="absolute inset-x-0 bottom-full mb-2 max-h-64 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
+              {files_.map((p, i) => (
+                <button key={p} role="option" aria-selected={i === at} onMouseMove={() => setAt(i)} onClick={() => mention(p)} className={`flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left ${i === at ? "bg-zinc-100 dark:bg-zinc-800" : ""}`}>
+                  <FileText size={13} className="shrink-0 text-accent-500" /><span className="shrink-0 text-xs font-medium">{p.split("/").pop()}</span><span className="min-w-0 truncate text-[11px] text-zinc-500">{p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ""}</span>
+                </button>
+              ))}
+              {!files_.length && <p className="px-3 py-2 text-xs text-zinc-500">No file in the workspace matches.</p>}
+            </div>
+          )}
           {files.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-1 pb-2">
               {files.map((f) => (
@@ -82,9 +114,9 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
               ))}
             </div>
           )}
-          <textarea ref={taRef} rows={1} value={draft} autoFocus aria-label="Message" onChange={(e) => setDraft(e.target.value)} onKeyDown={key}
+          <textarea ref={taRef} rows={1} value={draft} autoFocus aria-label="Message" onChange={(e) => { setDraft(e.target.value); setCaret(e.target.selectionStart); }} onSelect={(e) => setCaret(e.target.selectionStart)} onKeyDown={key}
             onPaste={(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); onAddFiles(e.clipboardData.files); } }}
-            placeholder={busy ? "Add to this while it works" : prefs.model ? `Message ${prefs.model}` : "Message"}
+            placeholder={v.dictating ? (v.state === "starting" ? "Starting the microphone" : v.state === "writing" ? "Writing that down" : "Listening. Say something") : busy ? "Add to this while it works" : prefs.model ? `Message ${prefs.model}` : "Message"}
             className="block w-full resize-none bg-transparent px-2 py-1.5 text-[15px] outline-none placeholder:text-zinc-500" />
           <div className="mt-1 flex items-center gap-1">
             <input ref={pickRef} type="file" multiple hidden onChange={(e) => { onAddFiles(e.target.files); e.target.value = ""; }} />
@@ -100,7 +132,11 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
             )}
             <span className="flex-1" />
             <Meter used={used} max={info.context} />
-            {(!busy || canSend) && (
+            {info.voice && <button onClick={onDictate} aria-pressed={v.dictating} aria-label={v.dictating ? "Stop dictating" : "Dictate"} title={v.dictating ? "Stop dictating" : "Dictate: say it instead of typing it"}
+              className={`${CHIP} px-2 ${v.dictating ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300" : QUIET}`}>{v.dictating && v.state === "writing" ? <Loader2 size={16} className="animate-spin" /> : <Mic size={16} className={v.state === "hearing" ? "animate-pulse" : ""} />}</button>}
+            {info.voice && !busy && !canSend && !uploading ? (
+              <button onClick={onVoice} aria-label="Voice mode" title="Voice mode: talk with the model" className="grid h-8 w-8 place-items-center rounded-lg bg-accent-600 text-white transition hover:bg-accent-700"><AudioLines size={17} /></button>
+            ) : (!busy || canSend) && (
               <button onClick={onSend} disabled={!canSend} aria-label={uploading ? "Uploading" : "Send"} title={uploading ? "Uploading" : busy ? "Send now: the model reads it right away" : "Send"}
                 className="grid h-8 w-8 place-items-center rounded-lg bg-accent-600 text-white transition hover:bg-accent-700 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"><ArrowUp size={17} /></button>
             )}
