@@ -195,6 +195,7 @@ function Main({ s }) {
           </Menu>
         </header>
         {info.model_ready && (info.api || 1) < 2 && <Banner>The app was updated. Restart it to finish: until then, refreshing the page cuts off a running reply.</Banner>}
+        {info.logged && <Banner>{info.shared ? "Your chats here are saved on the owner's computer, and the owner can read them." : "A copy of these chats is being saved in this computer's chat log."}</Banner>}
         {info.model_ready == null && <Banner>Can't reach the app. Your chats are safe; start it again to continue.</Banner>}
         {info.model_ready === false && !empty && <Banner>Can't reach the model server{info.backend ? ` at ${info.backend}` : ""}. Start it to continue.</Banner>}
 

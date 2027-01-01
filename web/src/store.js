@@ -138,7 +138,8 @@ export function send(s, userMsg, base = s.msgs) {
   save(s, { run, model: p.model, force: true }, true);
   return follow(s, run, false, {
     messages: forModel(s.msgs), effort: p.effort, model: p.model, tools: p.tools, auto_run: p.autoRun && S.info.commands !== false,
-    chat_id: s.id, run_id: run.id, detach: true, instructions: p.instructions || "", ...(typeof p.temperature === "number" ? { temperature: p.temperature } : {}),
+    chat_id: s.id, run_id: run.id, detach: true, ...(S.info.logged ? { log_notice: true } : {}), // only once the notice is on screen
+    instructions: p.instructions || "", ...(typeof p.temperature === "number" ? { temperature: p.temperature } : {}),
   });
 }
 

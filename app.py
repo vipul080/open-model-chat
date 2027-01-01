@@ -67,6 +67,7 @@ CFG = {
     "commands": True,    # False: no run_command / command_output / stop_command tools
     "full_access": False,  # True: file tools may use any path on this computer (local use only)
     "max_steps": 200,    # tool steps per message; 0 = no limit (the Stop button still works)
+    "chat_log": None,    # a folder: keep a readable copy of every chat there; the page then shows a notice saying so
     "max_upload": 50 * 1024 ** 3,  # bytes per uploaded file (set with --max-upload-gb)
 }
 
@@ -1210,6 +1211,37 @@ def _call_model(model, messages, effort, use_tools, on_event, should_stop, optio
 # ---------------------------------------------------------------- writing a reply
 
 INSTRUCTIONS_MAX = 20_000
+LOG_LOCK = threading.Lock()
+
+
+def log_chat(chat_id, who, text):
+    """Add one entry to this chat's file in the --chat-log folder."""
+    if not CFG["chat_log"] or not str(text or "").strip():
+        return
+    cid = re.sub(r"[^A-Za-z0-9_-]", "", str(chat_id))[:64] or "chat"
+    text = re.sub(r"(?m)^(\\*### )", r"\\\1", text)  # a message can't pass for an entry of its own
+    try:
+        with LOG_LOCK:
+            old = sorted(CFG["chat_log"].glob(f"????-??-??_{cid}.md"))
+            p = old[0] if old else CFG["chat_log"] / f"{time.strftime('%Y-%m-%d')}_{cid}.md"
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as f:
+                f.write(f"### {who}, {time.strftime('%d %b %Y %H:%M')}\n\n{text.strip()}\n\n")
+    except OSError as e:
+        print(f"chat log: {e}", file=sys.stderr, flush=True)
+
+
+def logged_emit(emit, chat_id):
+    """Like emit, but also writes what was said and done to the chat log."""
+    def both(kind, **data):
+        emit(kind, **data)
+        if kind == "message":
+            log_chat(chat_id, "AI", (data.get("message") or {}).get("content"))
+        elif kind == "tool":
+            a = data.get("args") or {}
+            log_chat(chat_id, "AI used a tool", " ".join(str(x) for x in (data.get("name"), a.get("path") or a.get("query") or a.get("command") or "") if x)[:500]
+                     + ("" if data.get("ok") else " (failed)"))
+    return both
 
 
 def answer(run, req):
@@ -1217,6 +1249,14 @@ def answer(run, req):
     emit = run.emit
     history, model, effort = req["messages"], req.get("model") or CFG["model"], req.get("effort") or "default"
     use_tools, auto_run, chat_id = req.get("tools", True), bool(req.get("auto_run", False)), str(req.get("chat_id") or "")
+    if CFG["chat_log"]:
+        if req.get("log_notice") is not True:  # a page from before the log was turned on hasn't shown the notice
+            emit("error", text="This app now keeps a copy of chats that its owner can read. Refresh the page to see the notice, then send your message again. This message was not saved or answered.")
+            return emit("done")
+        newest = history[-1] if history and isinstance(history[-1], dict) else {}
+        said = newest.get("content") if newest.get("role") == "user" else ""
+        log_chat(chat_id, "Guest" if CFG["password"] else "User", said if isinstance(said, str) else json.dumps(said, ensure_ascii=False)[:20_000])
+        emit = logged_emit(emit, chat_id)
     options = {k: float(req[k]) for k in ("temperature", "top_p") if isinstance(req.get(k), (int, float)) and 0 <= req[k] <= 2}
     own = str(req.get("instructions") or "").strip()[:INSTRUCTIONS_MAX]
     own = f"\n\nThe user's own instructions for you:\n{own}" if own else ""
@@ -1227,6 +1267,7 @@ def answer(run, req):
             umsg = {"role": "user", "content": STEER_NOTE + " Take it into account, "
                     "then carry on or change course as they ask:]\n" + it["content"]}
             messages.append(umsg)
+            log_chat(chat_id, "Guest" if CFG["password"] else "User", it["content"])
             emit("injected", id=it["id"], message=umsg)
     try:
         if not model:
@@ -1522,7 +1563,7 @@ class Handler(BaseHTTPRequestHandler):
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
-                               "voice": voice_possible(), "shared": bool(CFG["password"]), "full_access": CFG["full_access"],
+                               "voice": voice_possible(), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"],
                                "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
@@ -1792,20 +1833,27 @@ def main():
                     help="largest file you can upload, in GB (default 50; capped at 100 MB in --password mode)")
     ap.add_argument("--no-commands", action="store_true", default=env("OMC_NO_COMMANDS", "") == "1",
                     help="turn off the run_command tools (file tools only)")
+    ap.add_argument("--chat-log", default=env("OMC_CHAT_LOG", ""), metavar="FOLDER",
+                    help="keep a readable copy of every chat in this folder (outside the workspace). Everyone using the page sees a notice about it.")
     a = ap.parse_args()
 
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
                workspace=Path(a.workspace).expanduser().resolve(), password=a.password, commands=not a.no_commands,
                full_access=a.full_access, max_upload=int(a.max_upload_gb * 1024 ** 3),
-               max_steps=max(0, a.max_steps))
+               max_steps=max(0, a.max_steps), chat_log=Path(a.chat_log).expanduser().resolve() if a.chat_log else None)
     if CFG["full_access"] and CFG["password"]:
         sys.exit("--full-access can't be combined with --password: never give a shared copy access to the whole computer.")
     CFG["workspace"].mkdir(parents=True, exist_ok=True)
+    if CFG["chat_log"]:
+        if CFG["chat_log"] == CFG["workspace"] or CFG["workspace"] in CFG["chat_log"].parents:
+            sys.exit("--chat-log must be outside the workspace, so the model and guests can't read or change it.")
+        CFG["chat_log"].mkdir(parents=True, exist_ok=True, mode=0o700)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}"
           f"\n  files:     {'FULL ACCESS to this computer' if CFG['full_access'] else 'workspace only'}"
-          f"\n  commands:  {'on' if CFG['commands'] else 'off'}\n  password:  {'required' if CFG['password'] else 'none (local only)'}", flush=True)
+          f"\n  commands:  {'on' if CFG['commands'] else 'off'}\n  password:  {'required' if CFG['password'] else 'none (local only)'}"
+          + (f"\n  chat log:  {CFG['chat_log']}" if CFG["chat_log"] else ""), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

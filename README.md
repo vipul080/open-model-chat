@@ -143,6 +143,8 @@ Send them the link and the password (any username works). In password mode:
 
 A quick tunnel's address changes every time it starts. [Tailscale](https://tailscale.com) is an alternative if you both use it.
 
+**Chat log.** By default a guest's chats stay in their own browser. `--chat-log FOLDER` keeps a readable copy of new messages and answers in a folder on your computer, one file per chat. The page then always shows a notice saying that the owner can read the chats, and a page that hasn't shown the notice yet can't send messages until it is refreshed. The folder must be outside the workspace.
+
 ## Development
 
 ```sh
