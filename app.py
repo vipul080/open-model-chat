@@ -11,6 +11,10 @@ Python 3.9+ standard library only.
 import argparse
 import atexit
 import base64
+import codecs
+import difflib
+import fnmatch
+import hashlib
 import hmac
 import http.client
 import itertools
@@ -75,10 +79,22 @@ TOOLS = [
             "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "read_file",
-        "description": "Read a text file from the workspace.",
+        "description": "Read a text file from the workspace. For a long file, read only the part you need with start_line and line_count.",
         "parameters": {"type": "object", "properties": {
-            "path": {"type": "string", "description": "File path relative to the workspace."}},
+            "path": {"type": "string", "description": "File path relative to the workspace."},
+            "start_line": {"type": "integer", "description": "First line to read, counted from 1. Leave out to read from the start."},
+            "line_count": {"type": "integer", "description": "How many lines to read. Leave out to read to the end."}},
             "required": ["path"]}}},
+    {"type": "function", "function": {
+        "name": "search_files",
+        "description": "Find text in the files of a folder and everything below it. Returns file:line: text for each match, "
+                       "and files whose name matches. Plain text, not a pattern; upper and lower case are the same. "
+                       "Use this instead of reading many files to find something.",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "The text to look for, e.g. a function name."},
+            "path": {"type": "string", "description": "Folder to search, relative to the workspace. Default '.'."},
+            "files": {"type": "string", "description": "Only files whose name fits, e.g. '*.py'. Leave out for all files."}},
+            "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "create_folder",
         "description": "Create a folder (and any missing parent folders) in the workspace.",
@@ -112,11 +128,12 @@ TOOLS = [
             "required": ["notes"]}}},
     {"type": "function", "function": {
         "name": "edit_file",
-        "description": "Replace one exact piece of text in an existing file. old_text must appear exactly once.",
+        "description": "Replace an exact piece of text in an existing file. old_text must appear exactly once, unless replace_all is true.",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string", "description": "File path relative to the workspace."},
             "old_text": {"type": "string", "description": "Exact text currently in the file."},
-            "new_text": {"type": "string", "description": "Text to put in its place."}},
+            "new_text": {"type": "string", "description": "Text to put in its place."},
+            "replace_all": {"type": "boolean", "description": "Replace every place old_text appears (for renaming something in a file)."}},
             "required": ["path", "old_text", "new_text"]}}},
     {"type": "function", "function": {
         "name": "rename_or_move",
@@ -164,6 +181,7 @@ and give the user the command to run themselves.
 Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
 - Before editing an existing file, read it first.
+- To find something in files, use search_files, then read_file with start_line around the match. Don't read whole long files to look for one thing.
 - For any task with more than about 3 steps: first call update_notes with the goal and a checklist plan.
   After each step that changes something or teaches you a fact, update the notes (tick items, record verified facts,
   write the next step). Before your final answer, check the notes and make sure every item is really done.
@@ -187,6 +205,7 @@ Commands run on the user's Mac inside the workspace, after the user approves eac
 Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
 - Before editing an existing file, read it first.
+- To find something in files, use search_files, then read_file with start_line around the match. Don't read whole long files to look for one thing.
 - For any task with more than about 3 steps: first call update_notes with the goal and a checklist plan.
   After each step that changes something or teaches you a fact, update the notes (tick items, record verified facts,
   write the next step). Before your final answer, check the notes and make sure every item is really done.
@@ -279,10 +298,9 @@ def run_tool(name: str, args: dict) -> str:
         p = safe_path(args.get("path"))
         if not p.is_file():
             raise ToolError(f"{show(p)} does not exist or is not a file")
-        try:
-            return p.read_bytes()[:MAX_READ].decode("utf-8")
-        except UnicodeDecodeError:
-            raise ToolError("not a text file")
+        return read_text_file(p, args.get("start_line"), args.get("line_count"))
+    if name == "search_files":
+        return search_files(args)
     if name == "create_folder":
         p = safe_path(args.get("path"))
         existed = p.is_dir()
@@ -321,12 +339,17 @@ def run_tool(name: str, args: dict) -> str:
             raise ToolError("old_text and new_text are required")
         if not p.is_file():
             raise ToolError(f"{show(p)} does not exist")
-        text = p.read_text(encoding="utf-8")
-        n = text.count(old)
-        if n != 1:
-            raise ToolError(f"old_text found {n} times; it must appear exactly once. Read the file and try again.")
-        p.write_text(text.replace(old, new, 1), encoding="utf-8")
-        return f"edited {show(p)}"
+        with open(p, encoding="utf-8", newline="") as f:  # keep the file's own line endings
+            text = f.read()
+        if "\r\n" in text and "\r\n" not in old:
+            old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
+        n, every = text.count(old), args.get("replace_all") in (True, "true")
+        if n == 0 or (n > 1 and not every):
+            raise ToolError(f"old_text found {n} times; it must appear exactly once"
+                            + (" (or set replace_all). Add more of the surrounding text" if n else ". Read the file") + " and try again.")
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(text.replace(old, new))
+        return f"edited {show(p)}" + (f" ({n} places)" if n > 1 else "")
     if name == "rename_or_move":
         src, dst = safe_path(args.get("source")), safe_path(args.get("destination"))
         if src == CFG["workspace"]:
@@ -353,6 +376,232 @@ def run_tool(name: str, args: dict) -> str:
         kill_tree(pr["proc"])
         return f"stopped {pr['command']!r}"
     raise ToolError(f"unknown tool {name}")
+
+
+def read_text_file(p: Path, start=None, count=None) -> str:
+    def whole(v, name):
+        if v in (None, ""):
+            return None
+        try:
+            v = int(v)
+        except (TypeError, ValueError):
+            raise ToolError(f"{name} must be a number")
+        if v < 1:
+            raise ToolError(f"{name} must be 1 or more")
+        return v
+    start, count = whole(start, "start_line"), whole(count, "line_count")
+    try:
+        if start is None and count is None:
+            with open(p, "rb") as f:
+                data = f.read(MAX_READ + 1)
+            cut = len(data) > MAX_READ
+            text = codecs.getincrementaldecoder("utf-8")().decode(data[:MAX_READ], not cut)  # a letter cut in half is fine
+            return text + (f"\n[Only the first {fmt_bytes(MAX_READ)} of {fmt_bytes(p.stat().st_size)} is shown. "
+                           "Use start_line to read further, or search_files.]" if cut else "")
+        start, out, size, total = start or 1, [], 0, 0
+        with open(p, encoding="utf-8", newline="") as f:
+            for total, line in enumerate(iter(lambda: f.readline(MAX_READ), ""), 1):
+                if total >= start and (count is None or total < start + count) and size < MAX_READ:
+                    out.append(line)
+                    size += len(line)
+    except UnicodeDecodeError:
+        raise ToolError("not a text file")
+    if not out:
+        raise ToolError(f"{show(p)} has only {total} lines")
+    return f"[Lines {start}-{start + len(out) - 1} of {total}. This line is not part of the file.]\n" + "".join(out)
+
+
+SKIP_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}  # and everything hidden
+SEARCH_MAX, SEARCH_TIME, SEARCH_FILE_MAX = 100, 10, 2 * 1024 * 1024
+
+
+def search_files(args: dict) -> str:
+    query, top = args.get("query"), safe_path(args.get("path") or ".")
+    only = args.get("files") if isinstance(args.get("files"), str) and args["files"].strip() else "*"
+    if not isinstance(query, str) or not query.strip():
+        raise ToolError("query is required")
+    if "\n" in query.strip():
+        raise ToolError("search for one line of text at a time")
+    if not top.is_dir():
+        raise ToolError(f"{show(top)} is not a folder; use read_file for a single file" if top.exists() else f"{show(top)} does not exist")
+    want, names, hits, seen, stopped, end = query.strip().lower(), [], [], 0, "", time.time() + SEARCH_TIME
+    for folder, dirs, files in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS)
+        for n in sorted(files):
+            f = Path(folder) / n
+            if n.startswith(".") or not fnmatch.fnmatch(n.lower(), only.strip().lower()) or f.is_symlink():  # a link may lead outside
+                continue
+            if time.time() > end:
+                stopped = f"stopped after {SEARCH_TIME} seconds; search a smaller folder"
+            elif len(hits) >= SEARCH_MAX:
+                stopped = f"stopped at {SEARCH_MAX} matches; use a more exact query or a smaller folder"
+            if stopped:
+                break
+            if want in n.lower() and len(names) < 30:
+                names.append(show(f))
+            try:
+                if not f.is_file() or f.stat().st_size > SEARCH_FILE_MAX:
+                    continue
+                data = f.read_bytes()
+            except OSError:
+                continue
+            if b"\0" in data[:8192]:
+                continue
+            seen += 1
+            text = data.decode("utf-8", "replace")
+            if want not in text.lower():
+                continue
+            for i, line in enumerate(text.split("\n"), 1):
+                at = line.lower().find(want)
+                if at >= 0 and len(hits) < SEARCH_MAX:
+                    a = max(0, at - 80) if len(line) > 220 else 0
+                    hits.append(f"{show(f)}:{i}: {'...' if a else ''}{line[a:a + 220].strip()}")
+        if stopped:
+            break
+    out = (["File names that match:"] + names + [""] if names else []) + (hits or [f"no text matches in {seen} files"])
+    return "\n".join(out + ([f"({stopped})"] if stopped else []))
+
+
+# ---------------------------------------------------------------- undo for file changes
+# Before a file tool changes something, the old version is kept in the workspace, so the user can take the change back.
+
+UNDO_DIR = ".chat-undo"
+UNDO_FILE_MAX = 5 * 1024 * 1024       # bigger files are changed without an undo copy
+UNDO_KEEP, UNDO_BYTES = 1000, 300 * 1024 * 1024
+DIFF_LINES, DIFF_CHARS = 3000, 20_000
+UNDO_LOCK = threading.Lock()
+WRITERS = {"write_file", "append_file", "edit_file", "rename_or_move"}
+
+
+def undo_dir() -> Path:
+    return CFG["workspace"] / UNDO_DIR
+
+
+def peek(p: Path):
+    """A file's content: None if there is no file, False if it is too big to keep."""
+    if not p.is_file():
+        return None
+    return p.read_bytes() if p.stat().st_size <= UNDO_FILE_MAX else False
+
+
+def digest(data):
+    return None if data is None else hashlib.sha256(data).hexdigest()
+
+
+def line_diff(before: bytes, after: bytes) -> dict:
+    """What changed, as lines marked ' ', '+', '-' under '@@ line @@' headings."""
+    try:
+        a, b = (x.decode("utf-8").splitlines() for x in (before or b"", after or b""))
+    except UnicodeDecodeError:
+        return {}
+    head, short = 0, min(len(a), len(b))
+    while head < short and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < short - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    if max(len(a), len(b)) - head - tail > DIFF_LINES:  # comparing these line by line would take too long
+        return {"added": len(b) - head - tail, "removed": len(a) - head - tail}
+    lo = max(0, head - 3)
+    a, b = a[lo:len(a) - max(0, tail - 3)], b[lo:len(b) - max(0, tail - 3)]
+    added = removed = 0
+    out = []
+    for group in difflib.SequenceMatcher(None, a, b, autojunk=False).get_grouped_opcodes(3):
+        out.append(f"@@ {lo + group[0][3] + 1} @@")
+        for tag, a1, a2, b1, b2 in group:
+            if tag == "equal":
+                out += [" " + x for x in a[a1:a2]]
+                continue
+            out += ["-" + x for x in a[a1:a2]] + ["+" + x for x in b[b1:b2]]
+            added, removed = added + b2 - b1, removed + a2 - a1
+    text = "\n".join(out)
+    return {"added": added, "removed": removed, "diff": text if len(text) <= DIFF_CHARS else text[:DIFF_CHARS].rsplit("\n", 1)[0] + "\n@@ more @@"}
+
+
+def tidy_undo():
+    """Forget the oldest changes once there are too many."""
+    files = {}
+    for f in undo_dir().iterdir():
+        if re.fullmatch(r"[0-9a-f]{32}\.(json|old|new)", f.name):
+            files.setdefault(f.name[:32], []).append(f)
+    newest = sorted(files.values(), key=lambda fs: max(f.stat().st_mtime for f in fs), reverse=True)
+    size = 0
+    for i, fs in enumerate(newest):
+        size += sum(f.stat().st_size for f in fs)
+        if i >= UNDO_KEEP or size > UNDO_BYTES:
+            for f in fs:
+                f.unlink()
+
+
+def run_tracked(name: str, args: dict):
+    """Run a tool. For one that changes files, also say what changed, and keep what is needed to undo it."""
+    if name not in WRITERS:
+        return run_tool(name, args), None
+    if name == "rename_or_move":
+        src, dst = safe_path(args.get("source")), safe_path(args.get("destination"))
+        result = run_tool(name, args)
+        rec, old = {"kind": "move", "path": str(dst), "from": str(src)}, None
+        change = {"kind": "move", "path": show(dst), "from": show(src)}
+    else:
+        p = safe_path(args.get("path"))
+        old = peek(p)
+        result = run_tool(name, args)
+        new = peek(p)
+        if old is False or new is False:
+            return result, {"kind": "file", "path": show(p), "big": True}
+        if old == new:
+            return result, None
+        rec = {"kind": "file", "path": str(p), "before": digest(old), "after": digest(new)}
+        change = {"kind": "file", "path": show(p), "created": old is None, **line_diff(old, new)}
+    cid = uuid.uuid4().hex
+    try:
+        with UNDO_LOCK:
+            undo_dir().mkdir(exist_ok=True)
+            if old is not None:
+                (undo_dir() / f"{cid}.old").write_bytes(old)
+            (undo_dir() / f"{cid}.json").write_text(json.dumps(rec), "utf-8")
+            tidy_undo()
+        change["id"] = cid
+    except OSError:
+        pass  # the change itself worked; there is just no undo for it
+    return result, change
+
+
+def undo_change(cid, redo=False):
+    """Take one change back (or put it back). Refuses if the file is not as that change left it, so nothing newer is lost."""
+    if not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{32}", cid):
+        raise ToolError("unknown change")
+    note = undo_dir() / f"{cid}.json"
+    try:
+        rec = json.loads(note.read_text("utf-8"))
+    except (OSError, ValueError):
+        raise ToolError("This change is too old to undo.")
+    if bool(rec.get("undone")) != redo:
+        return  # already done, for example from another copy of this chat
+    p = safe_path(rec["path"])
+    if rec["kind"] == "move":
+        here, there = safe_path(rec["from"]), p
+        if not redo:
+            here, there = there, here
+        if not here.exists() or there.exists():
+            raise ToolError(f"{show(here)} can't be moved back, because files there have changed since.")
+        there.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(here), str(there))
+    else:
+        now, want = peek(p), rec["before"] if redo else rec["after"]
+        if p.is_dir() or now is False or digest(now) != want:
+            raise ToolError(f"{show(p)} has changed since, so it was left alone. If the model changed it again later, undo that first.")
+        if not redo and now is not None:
+            (undo_dir() / f"{cid}.new").write_bytes(now)
+        back = rec["after"] if redo else rec["before"]
+        if back is None:
+            p.unlink()  # the model created this file; its content is kept in .new
+        else:
+            data = (undo_dir() / f"{cid}.{'new' if redo else 'old'}").read_bytes()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+    rec["undone"] = not redo
+    note.write_text(json.dumps(rec), "utf-8")
 
 
 # ---------------------------------------------------------------- shell commands
@@ -1013,7 +1262,7 @@ def answer(run, req):
             for c in calls:
                 fn = c.get("function", {})
                 name = fn.get("name", "")
-                args = {}
+                args, change = {}, None
                 try:
                     raw = fn.get("arguments") or "{}"
                     args = json.loads(raw) if isinstance(raw, str) else raw
@@ -1024,14 +1273,15 @@ def answer(run, req):
                         result, ok = save_notes(chat_id, args.get("notes")), True
                         emit("notes", text=read_notes(chat_id))
                     else:
-                        result, ok = run_tool(name, args), True
+                        (result, change), ok = run_tracked(name, args), True
                 except ToolError as e:
                     result, ok = f"Error: {e}", False
                 except Exception as e:
                     result, ok = f"Error: {type(e).__name__}: {e}", False
                 tmsg = {"role": "tool", "tool_call_id": c.get("id", ""), "content": result}
                 messages.append(tmsg)
-                emit("tool", name=name, args=args if isinstance(args, dict) else {}, result=result, ok=ok, message=tmsg)
+                emit("tool", name=name, args=args if isinstance(args, dict) else {}, result=result, ok=ok, message=tmsg,
+                     **({"change": change} if change else {}))
             make_room()
         else:
             emit("error", text=f"Stopped after {CFG['max_steps']} tool steps. Say \"continue\" to let it keep going "
@@ -1254,6 +1504,21 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json({"ok": False}, 400)
             return self._json({"ok": True})
+        if self.path == "/api/undo":  # take file changes back, or put them back; stops at the first that can't be
+            done = []
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                with UNDO_LOCK:
+                    for cid in list(req["ids"])[:2000]:
+                        undo_change(cid, bool(req.get("redo")))
+                        done.append(cid)
+            except ToolError as e:
+                return self._json({"done": done, "error": str(e)})
+            except OSError as e:
+                return self._json({"done": done, "error": f"The file couldn't be changed ({e.strerror})."})
+            except Exception:
+                return self._json({"done": done, "error": "bad request"}, 400)
+            return self._json({"done": done})
         if self.path == "/api/approve":
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))

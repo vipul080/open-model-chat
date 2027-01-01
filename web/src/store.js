@@ -1,7 +1,7 @@
 // All chats and running replies, outside React: a reply keeps going while you look at another chat.
 import { useSyncExternalStore } from "react";
 import * as db from "./db.js";
-import { forModel, fork, pick, splitThink, titleOf } from "./history.js";
+import { forModel, fork, pick, splitThink, strip, titleOf } from "./history.js";
 
 const OLD_CHAT = "omc-chat-v1", MOVED = "omc-moved-v2", CHAT_ID = "omc-chat-id-v1", PREFS = "omc-prefs-v1";
 export const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
@@ -214,7 +214,7 @@ function handle(s, ev) {
   else if (ev.type === "content") live({ status: "", content: (s.live?.content || "") + ev.text });
   else if (ev.type === "notes") { s.notes = ev.text || ""; changedSoon(); }
   else if (ev.type === "message") { s.live = { reasoning: "", content: "" }; add({ ...ev.message, _reasoning: ev.reasoning, _usage: ev.usage }); }
-  else if (ev.type === "tool") { s.live = { reasoning: "", content: "" }; add({ ...ev.message, _name: ev.name, _args: ev.args, _ok: ev.ok }); }
+  else if (ev.type === "tool") { s.live = { reasoning: "", content: "" }; add({ ...ev.message, _name: ev.name, _args: ev.args, _ok: ev.ok, ...(ev.change ? { _change: ev.change } : {}) }); }
   else if (ev.type === "error") add({ role: "error", content: ev.text });
   else if (ev.type === "approve") { s.live = { reasoning: "", content: "", approval: ev }; changed(); ping(s, "wants to run a command"); }
   else if (ev.type === "injected") {
@@ -281,6 +281,28 @@ export function edit(s, i, text) {
   send(s, next[i], next.slice(0, i));
 }
 export function showVersion(s, i, k) { if (!s.busy) { s.msgs = pick(s.msgs, i, k); save(s); } }
+
+// ---- file changes
+// Takes changes back (newest first), or puts them back (oldest first). Stops at the first one that can't be done.
+export async function undo(s, ids, redo = false) {
+  if (s.busy || s.undoing || !ids.length) return;
+  s.undoing = true; changed();
+  let r = { done: [] };
+  try { r = await (await post("/api/undo", { ids: redo ? ids : [...ids].reverse(), redo })).json(); } catch { r.error = "Can't reach the app. Check that it's running, then try again."; }
+  s.undoing = false;
+  const done = new Set(r.done || []);
+  s.msgs = s.msgs.map((m) => (done.has(m._change?.id) ? { ...m, _change: { ...m._change, undone: !redo } } : m));
+  changed();
+  if (done.size) save(s);
+  if (r.error) toast(r.error);
+}
+// A new chat that starts with everything up to message i.
+export async function branch(s, i) {
+  const chat = chatOf(s.id), name = (chat?.title || titleOf(s.msgs)).replace(/ \(branch\)$/, "").slice(0, 110);
+  const { id, ok } = await addChat({ msgs: s.msgs.slice(0, i + 1).map(strip), notes: s.notes, title: name + " (branch)", named: true });
+  await openChat(id);
+  toast("New chat from here. The first one is unchanged." + (ok ? "" : " The model's notes couldn't be copied."));
+}
 
 // ---- telling you about it
 function ping(s, what) {

@@ -1,16 +1,17 @@
 import React, { memo, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FilePen, FilePlus2, FileText, FolderPlus, ListTree, MoveRight,
-  NotebookPen, Pencil, RefreshCw, ScrollText, Sparkles, Square, Terminal, Wrench, X,
+  AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, GitBranch, ListTree, MoveRight,
+  NotebookPen, Pencil, Redo2, RefreshCw, ScrollText, Search, Sparkles, Square, Terminal, Undo2, Wrench, X,
 } from "lucide-react";
 import { CopyText, LiveMarkdown, Markdown } from "./markdown.jsx";
-import { shown, splitThink } from "./history.js";
+import { byFile, shown, splitThink } from "./history.js";
 
 export const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
   : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 const TOOL_META = {
   list_folder: { icon: ListTree, label: "Listed folder", fail: "Couldn't list folder" },
   read_file: { icon: FileText, label: "Read file", fail: "Couldn't read file" },
+  search_files: { icon: Search, label: "Searched files", fail: "Couldn't search" },
   create_folder: { icon: FolderPlus, label: "Created folder", fail: "Couldn't create folder" },
   write_file: { icon: FilePlus2, label: "Wrote file", fail: "Couldn't write file" },
   edit_file: { icon: FilePen, label: "Edited file", fail: "Couldn't edit file" },
@@ -58,6 +59,7 @@ export const Message = memo(function Message({ m, i, busy, last, startEdit, on }
               <span className="px-2 text-xs text-zinc-400 dark:text-zinc-500">
                 {m._stopped ? "Stopped" : u?.completion_tokens ? `${u.tps ? `${Math.round(u.tps)} tokens/s · ` : ""}${u.completion_tokens.toLocaleString()} tokens` : ""}
               </span>
+              {text && !m.tool_calls?.length && <button onClick={() => on.branch(i)} disabled={busy} title="Continue from here in a new chat" className={`${ACT} ${last ? "" : "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"}`}><GitBranch size={13} /> Branch</button>}
             </div>
           </div>
         </div>
@@ -143,6 +145,66 @@ export const StepGroup = memo(function StepGroup({ items, running, on }) {
   );
 });
 
+const Count = ({ c }) => c.added == null && c.removed == null ? null : (
+  <span className="shrink-0 font-mono text-xs tabular-nums"><span className="text-emerald-600 dark:text-emerald-400">+{c.added || 0}</span> <span className="text-rose-600 dark:text-rose-400">−{c.removed || 0}</span></span>);
+
+function Diff({ text }) {
+  return (
+    <pre className="max-h-96 overflow-auto border-t border-zinc-100 bg-zinc-50 py-1 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="w-max min-w-full">
+        {text.split("\n").map((l, k) => l.startsWith("@@")
+          ? <div key={k} className="px-3 py-0.5 text-zinc-400 dark:text-zinc-500">{l.includes("more") ? "The rest is too long to show" : `line ${l.replace(/\D/g, "")}`}</div>
+          : <div key={k} className={`px-3 ${l[0] === "+" ? "bg-emerald-100/70 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200" : l[0] === "-" ? "bg-rose-100/70 text-rose-900 dark:bg-rose-950/40 dark:text-rose-200" : "text-zinc-500"}`}>{l || " "}</div>)}
+      </div>
+    </pre>
+  );
+}
+
+const UNDO = "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 disabled:opacity-40 dark:text-indigo-400 dark:hover:bg-indigo-950/50";
+// What a reply did to your files, with a way back.
+export const Changes = memo(function Changes({ items, busy, on }) {
+  const [open, setOpen] = useState("");
+  const files = byFile(items), can = items.filter((x) => x.m._change.id), left = can.filter((x) => !x.m._change.undone);
+  const ids = (list, undone) => list.filter((x) => x.m._change.id && !!x.m._change.undone === undone).map((x) => x.m._change.id);
+  const Button = ({ list, all }) => {
+    const undone = !ids(list, false).length, what = ids(list, undone);
+    if (!what.length) return null;
+    return <button onClick={() => on.undo(what, undone)} disabled={busy} className={UNDO}>{undone ? <Redo2 size={13} /> : <Undo2 size={13} />} {undone ? "Redo" : "Undo"}{all && files.length > 1 ? " all" : ""}</button>;
+  };
+  return (
+    <section aria-label="Files changed by this reply" className="pl-11">
+      <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white text-sm dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="flex items-center gap-2.5 px-3 py-2">
+          <FileDiff size={15} className="shrink-0 text-zinc-500" />
+          <span className="font-medium">{files.length === 1 ? "1 file changed" : `${files.length} files changed`}</span>
+          {left.length > 0 ? <Count c={files.reduce((a, f) => ({ added: a.added + f.added, removed: a.removed + f.removed }), { added: 0, removed: 0 })} /> : can.length > 0 && <span className="text-xs text-zinc-500">undone</span>}
+          <span className="flex-1" /><Button list={items} all />
+        </div>
+        {files.map((f) => {
+          const diffs = f.list.filter((x) => x.m._change.diff), show = open === f.path;
+          return (
+            <div key={f.path} className="border-t border-zinc-100 dark:border-zinc-800">
+              <div className="flex items-center gap-1 pr-2 hover:bg-zinc-50 dark:hover:bg-zinc-800/50">
+                <button onClick={() => setOpen(show ? "" : f.path)} aria-expanded={show} disabled={!diffs.length} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left">
+                  <ChevronRight size={13} className={`shrink-0 text-zinc-400 transition ${show ? "rotate-90" : ""} ${diffs.length ? "" : "invisible"}`} />
+                  <span title={f.path} className={`truncate font-mono text-xs ${f.undone ? "text-zinc-400 line-through" : ""}`}>{f.path}</span>
+                  {f.created && <span className="shrink-0 text-xs text-zinc-500">new</span>}
+                  {f.moved && <span title={`was ${f.moved}`} className="shrink-0 truncate text-xs text-zinc-500">moved</span>}
+                  {!f.undone && f.list.some((x) => x.m._change.added != null) && <Count c={f} />}
+                  {f.big && <span className="shrink-0 text-xs text-zinc-500">too big to undo</span>}
+                </button>
+                {!f.undone && <button onClick={() => on.open(f.path)} className={UNDO}>Open</button>}
+                {files.length > 1 && <Button list={f.list} />}
+              </div>
+              {show && diffs.map((x) => <Diff key={x.i} text={x.m._change.diff} />)}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+});
+
 export function LiveTurn({ live, since, onDecide, onPreview }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
@@ -211,7 +273,7 @@ function ToolCard({ m, onOpen }) {
   const [open, setOpen] = useState(false);
   const meta = TOOL_META[m._name] || { icon: Wrench, label: m._name || "Tool" }, Icon = meta.icon;
   const ok = m._ok ?? !String(m.content).startsWith("Error"), a = m._args || {};
-  const target = str(a.command || a.path || a.id) || (a.source ? `${str(a.source)} → ${str(a.destination)}` : "");
+  const target = str(a.command || a.query || a.path || a.id) || (a.source ? `${str(a.source)} → ${str(a.destination)}` : "");
   const file = ok && ["write_file", "append_file", "edit_file", "read_file"].includes(m._name) ? str(a.path) : ok && m._name === "rename_or_move" ? str(a.destination) : "";
   const detail = m._name === "write_file" || m._name === "append_file" ? str(a.content) : m._name === "update_notes" ? str(a.notes) : str(m.content);
   return (
@@ -221,14 +283,15 @@ function ToolCard({ m, onOpen }) {
           <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left">
             <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-md ${ok ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400" : "bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400"}`}><Icon size={14} /></span>
             <span className="shrink-0 font-medium">{ok ? meta.label : meta.fail || "Failed"}</span>
-            <span className="truncate font-mono text-xs text-zinc-500">{target}</span>
+            <span className={`truncate font-mono text-xs text-zinc-500 ${m._change?.undone ? "line-through" : ""}`}>{target}</span>
+            {m._change && !m._change.undone && <span className="hidden shrink-0 sm:inline"><Count c={m._change} /></span>}
             <span className="flex-1" />
             {ok ? <Check size={14} className="shrink-0 text-emerald-500" /> : <X size={14} className="shrink-0 text-rose-500" />}
             <ChevronRight size={14} className={`shrink-0 text-zinc-400 transition ${open ? "rotate-90" : ""}`} />
           </button>
           {file && <button onClick={() => onOpen(file)} className="mr-2 shrink-0 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/50">Open</button>}
         </div>
-        {open && (m._name === "edit_file" && ok
+        {open && (m._change?.diff && !m._change.created ? <Diff text={m._change.diff} /> : m._name === "edit_file" && ok
           ? <pre className="max-h-96 overflow-auto border-t border-zinc-100 bg-zinc-50 py-2 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950">
               {str(a.old_text).split("\n").map((l, k) => <div key={"a" + k} className="min-w-fit bg-rose-100/70 px-3 text-rose-900 dark:bg-rose-950/40 dark:text-rose-200">- {l}</div>)}
               {str(a.new_text).split("\n").map((l, k) => <div key={"b" + k} className="min-w-fit bg-emerald-100/70 px-3 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">+ {l}</div>)}

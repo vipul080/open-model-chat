@@ -1,5 +1,5 @@
 // Saving a chat to a file and opening it again, here or in another copy of the app.
-import { strip } from "./history.js";
+import { UNDONE, strip } from "./history.js";
 
 const FORMAT = "open-model-chat";
 const NOTES_MAX = 12000; // same limit as the server
@@ -45,7 +45,7 @@ export function cleanMessages(list) {
         const r = results.find((x) => x.role === "tool" && x.tool_call_id === id);
         if (!id || !name || !isJson(args) || !r || calls.some((x) => x.id === id)) continue;
         calls.push({ id, type: "function", function: { name, arguments: args || "{}" } });
-        answers.push({ role: "tool", tool_call_id: id, content: str(r.content), _name: str(r._name) || name,
+        answers.push({ role: "tool", tool_call_id: id, content: str(r.content) + (r._change?.undone ? UNDONE : ""), _name: str(r._name) || name,
           _args: isObj(r._args) ? Object.fromEntries(Object.entries(r._args).map(([k, v]) => [k, isObj(v) || Array.isArray(v) ? JSON.stringify(v) : v])) : {},
           ...(typeof r._ok === "boolean" ? { _ok: r._ok } : {}) });
       }

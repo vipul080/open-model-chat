@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowDown, Check, ChevronDown, Cpu, Download, FileText, FolderOpen, HardDrive, MoreHorizontal, NotebookPen, PanelLeft, Pencil, Sparkles, SquarePen, Trash2, Upload } from "lucide-react";
-import { S, addChat, again, boot, chatOf, decide, edit, newChat, newId, openChat, removeChat, rename, send, session, setPrefs, showVersion, steer, stop, toast, useStore } from "./store.js";
+import { S, addChat, again, boot, branch, chatOf, decide, edit, newChat, newId, openChat, removeChat, rename, send, session, setPrefs, showVersion, steer, stop, toast, undo, useStore } from "./store.js";
 import * as db from "./db.js";
 import { grouped } from "./history.js";
 import { download, fileName, fromFile, toBackup, toFile, toMarkdown } from "./transfer.js";
-import { LiveTurn, Message, StepGroup, fmtSize } from "./messages.jsx";
+import { Changes, LiveTurn, Message, StepGroup, fmtSize } from "./messages.jsx";
 import { Composer } from "./composer.jsx";
 import { SearchBox, Sidebar } from "./sidebar.jsx";
 import { SettingsBox } from "./settings.jsx";
@@ -136,11 +136,12 @@ function Main({ s }) {
   }, []);
   const preview = useCallback((p) => setView({ tab: "preview", ...p }), []);
   const on = useMemo(() => ({
-    again: (i) => again(session(), i), edit: (i, t) => { setEditAt(-1); edit(session(), i, t); }, version: (i, k) => showVersion(session(), i, k), open: openFile, preview, stopEdit: () => setEditAt(-1),
+    again: (i) => again(session(), i), edit: (i, t) => { setEditAt(-1); edit(session(), i, t); }, version: (i, k) => showVersion(session(), i, k), open: openFile, preview,
+    undo: (ids, redo) => undo(session(), ids, redo), branch: (i) => branch(session(), i), stopEdit: () => setEditAt(-1),
   }), []);
-  const items = useMemo(() => grouped(s.msgs), [s.msgs]);
+  const items = useMemo(() => grouped(s.msgs, s.busy), [s.msgs, s.busy]);
   const used = useMemo(() => { const u = [...s.msgs].reverse().find((m) => m._usage?.prompt_tokens)?._usage; return u ? u.prompt_tokens + (u.completion_tokens || 0) : 0; }, [s.msgs]);
-  const stamp = useMemo(() => s.msgs.filter((m) => m.role === "tool").length, [s.msgs]);
+  const stamp = useMemo(() => s.msgs.reduce((n, m) => n + (m.role === "tool" ? 1 : 0) + (m._change?.undone ? 10000 : 0), 0), [s.msgs]);
   const lastText = s.msgs.length - 1, empty = !s.msgs.length && !s.busy;
   const icon = "rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200";
 
@@ -190,7 +191,7 @@ function Main({ s }) {
           <div className="mx-auto w-full max-w-3xl px-4 pb-6 pt-4">
             {empty ? <Empty onPick={sendNow} info={info} tools={prefs.tools} /> : (
               <div className="flex flex-col gap-5">
-                {items.map((x) => x.group
+                {items.map((x) => x.changes ? <Changes key={x.key} items={x.changes} busy={s.busy || !!s.undoing} on={on} /> : x.group
                   ? <StepGroup key={x.key} items={x.group} running={s.busy && x === items[items.length - 1]} on={on} />
                   : <Message key={x.i} m={x.m} i={x.i} busy={s.busy} last={x.i === lastText && !s.busy} startEdit={x.i === editAt} on={on} />)}
                 {s.live && <LiveTurn live={s.live} since={s.since} onDecide={(a, b) => decide(s, a, b)} onPreview={preview} />}

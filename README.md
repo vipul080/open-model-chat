@@ -6,6 +6,8 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 
 - **Chat history:** every chat is saved, with search inside chats, pinning, renaming and undo for deletes
 - **Replies keep going** when you refresh, close the page or open another chat, and are there when you come back
+- **See and undo file changes:** after each reply, a list of the files it changed, line by line, with Undo and Redo for one file or all of them
+- **Branch** from any answer to try another direction in a new chat
 - **Edit and try again:** change a message or ask for another answer; every version is kept (‹ 2 / 3 ›)
 - **Readable answers:** Markdown, tables, maths and highlighted code, with copy, save and wrap on every code block
 - **Preview** HTML and SVG the model writes, in a sealed frame
@@ -14,7 +16,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Your own instructions**, saved prompts (type `/`), creativity, notifications and keyboard shortcuts
 - **Model menu** filled from whatever your server has loaded
 - **File uploads:** attach with the paperclip, drag and drop, or paste; files stream to `uploads/` in the workspace with a progress bar (up to 50 GB each by default, never overwritten)
-- **File tools:** list, read, create folder, write, append, edit, rename/move, each shown as a card you can expand
+- **File tools:** search, list, read (whole or in part), create folder, write, append, edit, rename/move, each shown as a card you can expand
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
 - **⚡ Turbo mode:** one click to let commands run without asking
 - **Full-access mode (opt-in):** `--full-access` lets the file tools work anywhere on your computer, for local use only
@@ -89,6 +91,8 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 
 **Move a chat to another copy.** In the chat's **⋯** menu, **Export chat file** saves it, with the model's notes, as a `.json` file; **Import chats** in the other copy adds it to the list there. Files the chat mentions are not included, so copy them over yourself if the model still needs them. Only the version on screen is exported. You can also export readable text (`.md`). A chat file holds everything in the chat, including file contents and command output, so check it before sharing.
 
+**Undo.** Before a file tool changes a file, the app keeps the old version in `.chat-undo/` in the workspace (the newest 1,000 changes, up to 300 MB; files over 5 MB are not kept). **Undo** puts it back, and **Redo** brings the change in again. If a file was changed again later, by you or by the model, it is left alone and the app says so. The model is told which of its changes you undid. Changes made by **commands** are not covered, and imported chats can't undo changes made in the other copy.
+
 **Message while it works.** You can keep typing while a reply is running. A new message interrupts the current step (even mid-thinking), is added to the chat, and the step restarts with it. Messages that arrive as a reply ends are sent next; pressing Stop puts unsent ones back in the box.
 
 **Long chats are kept small.** In every turn before your latest message, big tool outputs and file contents are cut to their first and last lines (the model can read the file again if it needs it). This is deterministic, so the server's prompt cache keeps working.
@@ -101,7 +105,8 @@ Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral a
 
 - Uploads keep only the file's own name (no folders), go into `uploads/`, never overwrite, and hidden names like `.env` are refused. They are streamed to a temporary file and only renamed into place when complete, so a cancelled upload leaves nothing behind; an upload that would leave less than 1 GB of disk free is refused. The model reads at most 200 KB of a file at a time, so for very large files ask it to use commands (`head`, `grep`, a script).
 - Every path is resolved and checked against the workspace folder. Anything outside it, including `../` tricks, absolute paths and symlinks pointing out, is refused.
-- There is no delete tool. `write_file` can overwrite a file, and `rename_or_move` refuses to replace an existing target.
+- Searching skips hidden files, links, `node_modules` and files over 2 MB, and never leaves the workspace.
+- There is no delete tool (Undo removes a file only if the model created it and it hasn't changed since, and keeps a copy). `write_file` can overwrite a file, and `rename_or_move` refuses to replace an existing target.
 - The system prompt tells the model to use tools only when you ask, and to read a file before editing it.
 - **Commands** start inside the workspace, and by default each one waits for you to click **Allow** in the chat. A command can still reach outside the workspace (it runs with your user's permissions), so read it before allowing it.
 - **Turbo mode** skips that prompt. Only turn it on when you trust the model and are watching what it does. Background commands are stopped when the app exits.
