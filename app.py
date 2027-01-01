@@ -246,15 +246,21 @@ _N_CTX = {"n": None, "at": 0.0}
 
 
 def context_size():
-    """Model context length from llama.cpp's /props (None for servers that don't say). Checked again every minute."""
+    """Model context length from /props or /v1/models (None for servers that don't say). Checked again every minute."""
     if time.time() - _N_CTX["at"] > 60:
         n = None
         try:
             root = CFG["base_url"].rstrip("/")
             root = root[:-3] if root.endswith("/v1") else root
-            with urllib.request.urlopen(root + "/props", timeout=3) as r:
-                d = json.load(r)
-            n = (d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx")
+            try:
+                with urllib.request.urlopen(root + "/props", timeout=3) as r:
+                    d = json.load(r)
+                n = (d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx")
+            except urllib.error.HTTPError:  # not llama.cpp; Splash, vLLM and others list it with the model
+                with urllib.request.urlopen(root + "/v1/models", timeout=3) as r:
+                    d = (json.load(r).get("data") or [{}])[0]
+                n = d.get("context_length") or d.get("max_model_len")
+                n = n if isinstance(n, int) and n > 0 else None
         except urllib.error.HTTPError:
             pass
         except Exception:
