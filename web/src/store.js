@@ -308,19 +308,33 @@ export async function branch(s, i) {
 // ---- telling you about it
 function ping(s, what) {
   if (!S.prefs.notify || !document.hidden || typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  const n = new Notification(`${S.prefs.model || "The model"} ${what}`, { body: chatOf(s.id)?.title || "", tag: s.id });
+  const n = new Notification(`${modelName() || "The model"} ${what}`, { body: chatOf(s.id)?.title || "", tag: s.id });
   n.onclick = () => { window.focus(); openChat(s.id); n.close(); };
 }
 
 // ---- start
+let lastError = "", pollTimer = 0;
+export const modelName = () => S.info.choices?.find((c) => c.id === S.info.choice)?.name || S.prefs.model;
+// Close the running model and start another one (only when the app was started with --models-command).
+export async function switchModel(c) {
+  try {
+    const r = await (await post("/api/switch", { id: c.id })).json();
+    if (r.error) return toast(r.error);
+    S.info = { ...S.info, starting: c.name }; lastError = ""; changed();
+    clearTimeout(pollTimer); pollTimer = setTimeout(poll, 800);
+  } catch { toast("Can't reach the app."); }
+}
 async function poll() {
   try {
     S.info = await (await fetch("/api/info")).json();
-    const { models = [], default_model } = S.info;
+    const { models = [], default_model, switch_error } = S.info;
+    if (switch_error && switch_error !== lastError) toast(switch_error, null, 15000);
+    lastError = switch_error || "";
     if (models.length && !models.includes(S.prefs.model)) setPrefs({ model: models.includes(default_model) ? default_model : models[0] });
   } catch { S.info = { ...S.info, model_ready: null }; }
   changed();
-  setTimeout(poll, S.info.model_ready ? 20000 : 3000);
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, S.info.starting ? 1000 : S.info.model_ready ? 20000 : 3000);
 }
 // Earlier versions kept one chat in localStorage. Copy it over; again if a page left open in the old version added to it.
 async function moveOldChat(id) {

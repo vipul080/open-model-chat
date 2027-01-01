@@ -71,6 +71,7 @@ CFG = {
     "full_access": False,  # True: file tools may use any path on this computer (local use only)
     "max_steps": 200,    # tool steps per message; 0 = no limit (the Stop button still works)
     "image_command": None,  # a program that makes a picture: gives the model the make_image tool
+    "models_command": None,  # a program that lists your models and switches between them (see Switcher)
     "chat_log": None,    # a folder: keep a readable copy of every chat there; the page then shows a notice saying so
     "models_dir": Path.home() / "Models",  # downloaded models go here (the Get models page)
     "max_upload": 50 * 1024 ** 3,  # bytes per uploaded file (set with --max-upload-gb)
@@ -1097,6 +1098,17 @@ IMAGE_TIMEOUT = 15 * 60
 IMAGE_SIZES = {"square": (1024, 1024), "wide": (1344, 768), "tall": (768, 1344)}
 
 
+def wait_for_model(on_event, should_stop):
+    """A picture is being made or another model is starting: hold the message until that's done."""
+    if IMAGE_LOCK.locked():
+        name = SWITCH.starting if SWITCH else ""
+        on_event("status", f"Waiting for {name} to start…" if name else "Waiting for a picture to be finished…")
+        while IMAGE_LOCK.locked():
+            if should_stop():
+                raise Interrupted()
+            time.sleep(0.5)
+
+
 def free_model_memory():
     """Ask the model server to let go of its memory (Splash can; it loads again by itself). Others keep theirs."""
     root = CFG["base_url"].rstrip("/")
@@ -1206,6 +1218,58 @@ def backend_request(path: str, body=None, timeout=1800):
     return OPENER.open(req, timeout=timeout)
 
 
+class Switcher:
+    """Choose between models that don't fit in memory together, with a program of your own:
+    PROGRAM list -> [{"id", "name", "hint"}], PROGRAM current -> id, PROGRAM use ID -> ends with 0 when it's ready, or says what went wrong."""
+
+    def __init__(self, program):
+        self.program, self.lock, self.at, self.known, self.now = program, threading.Lock(), 0.0, [], ""
+        self.starting, self.error = "", ""
+
+    def ask(self, *args, timeout=15):
+        r = subprocess.run([self.program, *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        if r.returncode:
+            raise ToolError((r.stdout.strip() or r.stderr.strip() or "The model didn't start.")[-300:])
+        return r.stdout.strip()
+
+    def look(self):
+        with self.lock:
+            if time.time() - self.at > 15 and not self.starting:
+                try:
+                    self.known = [{k: str(m.get(k) or "")[:200] for k in ("id", "name", "hint")} for m in json.loads(self.ask("list")) if m.get("id")]
+                    self.now = self.ask("current")
+                except (ToolError, ValueError, OSError, AttributeError, subprocess.SubprocessError):
+                    pass
+                self.at = time.time()
+            return {"choices": self.known, "choice": self.now, "starting": self.starting, "switch_error": self.error}
+
+    def use(self, mid):
+        pick = next((m for m in self.look()["choices"] if m["id"] == mid), None)
+        if not pick:
+            raise ToolError("That model is no longer there.")
+        if any(not r.done for r in list(RUNS.values())):
+            raise ToolError("A reply is still being written. Wait for it to finish, or stop it, then switch.")
+        if not IMAGE_LOCK.acquire(blocking=False):  # also makes new messages wait until the model is ready
+            raise ToolError(f"{self.starting} is still starting." if self.starting else "A picture is being made. Wait for it to finish, then switch.")
+        self.starting, self.error = pick["name"] or mid, ""
+        threading.Thread(target=self._use, args=(pick,), daemon=True).start()
+
+    def _use(self, pick):
+        try:
+            self.ask("use", pick["id"], timeout=300)
+        except (ToolError, OSError) as e:
+            self.error = str(e)
+        except subprocess.SubprocessError:
+            self.error = f"{pick['name']} took too long to start."
+        finally:
+            self.at = _N_CTX["at"] = 0  # look again at what's running and how much it can remember
+            self.starting = ""
+            IMAGE_LOCK.release()
+
+
+SWITCH = None
+
+
 def list_models():
     with backend_request("/models", timeout=5) as r:
         data = json.load(r)
@@ -1262,12 +1326,7 @@ def _call_model(model, messages, effort, use_tools, on_event, should_stop, optio
     if effort and effort != "default":
         body["reasoning_effort"] = effort
     resp, waited = None, 0.0
-    if IMAGE_LOCK.locked():
-        on_event("status", "Waiting for a picture to be finished…")
-        while IMAGE_LOCK.locked():
-            if should_stop():
-                raise Interrupted()
-            time.sleep(0.5)
+    wait_for_model(on_event, should_stop)
     while resp is None:
         try:
             resp = backend_request("/chat/completions", body)
@@ -1396,7 +1455,7 @@ def logged_emit(emit, chat_id):
 def answer(run, req):
     """Write one reply: ask the model, run the tools it calls, and repeat until it has nothing more to do."""
     emit = run.emit
-    history, model, effort = req["messages"], req.get("model") or CFG["model"], req.get("effort") or "default"
+    history, model, effort = req["messages"], "" if SWITCH else req.get("model") or CFG["model"], req.get("effort") or "default"
     use_tools, auto_run, chat_id = req.get("tools", True), bool(req.get("auto_run", False)), str(req.get("chat_id") or "")
     if CFG["chat_log"]:
         if req.get("log_notice") is not True:  # a page from before the log was turned on hasn't shown the notice
@@ -1420,6 +1479,10 @@ def answer(run, req):
             emit("injected", id=it["id"], message=umsg)
     try:
         if not model:
+            try:
+                wait_for_model(lambda k, t: emit(k, text=t), run.cancelled.is_set)
+            except Interrupted:
+                raise ClientGone()
             models = list_models()
             model = models[0] if models else ""
         bad_calls = ctx_fixes = silent = 0  # failures in a row; any good step resets them
@@ -1720,7 +1783,7 @@ class Handler(BaseHTTPRequestHandler):
                 models, ready, error = list_models(), True, ""
             except Exception as e:
                 models, ready, error = [], False, str(e)
-            return self._json({"workspace": "" if CFG["password"] else str(CFG["workspace"]),
+            return self._json({**(SWITCH.look() if SWITCH else {}), "workspace": "" if CFG["password"] else str(CFG["workspace"]),
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
@@ -1805,6 +1868,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
                 return self._json(HUB.status())
             except hub.HubError as e:
+                return self._json({"error": str(e)})
+            except Exception:
+                return self._json({"error": "bad request"}, 400)
+        if self.path == "/api/switch":
+            try:
+                if not SWITCH:
+                    raise ToolError("Switching models is off here.")
+                SWITCH.use(str(json.loads(self.rfile.read(min(4096, int(self.headers.get("Content-Length", 0)))))["id"]))
+                return self._json({"ok": True})
+            except ToolError as e:
                 return self._json({"error": str(e)})
             except Exception:
                 return self._json({"error": "bad request"}, 400)
@@ -1990,7 +2063,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global HUB
+    global HUB, SWITCH
     env = os.environ.get
     ap = argparse.ArgumentParser(description="Local chat UI with file tools for any OpenAI-compatible model server.")
     ap.add_argument("--backend", default=env("OMC_BACKEND", CFG["base_url"]),
@@ -2013,6 +2086,8 @@ def main():
                     help="turn off the run_command tools (file tools only)")
     ap.add_argument("--image-command", default=env("OMC_IMAGE_COMMAND", ""), metavar="PROGRAM",
                     help="let the model make pictures with this program, run as: PROGRAM prompt width height output.png")
+    ap.add_argument("--models-command", default=env("OMC_MODELS_COMMAND", ""), metavar="PROGRAM",
+                    help="switch between models from the model menu with this program, run as: PROGRAM list | current | use ID")
     ap.add_argument("--models-dir", default=env("OMC_MODELS_DIR", str(CFG["models_dir"])), metavar="FOLDER",
                     help="where models you download in the app are kept (default ~/Models)")
     ap.add_argument("--chat-log", default=env("OMC_CHAT_LOG", ""), metavar="FOLDER",
@@ -2033,6 +2108,11 @@ def main():
         if CFG["chat_log"] == CFG["workspace"] or CFG["workspace"] in CFG["chat_log"].parents:
             sys.exit("--chat-log must be outside the workspace, so the model and guests can't read or change it.")
         CFG["chat_log"].mkdir(parents=True, exist_ok=True, mode=0o700)
+    if a.models_command and not CFG["password"]:
+        program = str(Path(a.models_command).expanduser().resolve())
+        if not os.access(program, os.X_OK):
+            sys.exit(f"--models-command: {program} is not a program that can be run.")
+        SWITCH = Switcher(program)
     if not CFG["password"]:
         HUB = hub.Hub(Path(a.models_dir).expanduser().resolve(), engine_name)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped

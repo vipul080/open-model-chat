@@ -55,7 +55,7 @@ export function Sidebar({ chats, active, info, onClose, onSearch, onSettings, on
         <button onClick={onSettings} className={row}><Settings size={15} /> Settings</button>
         <div className="flex items-center gap-1.5 px-2.5 pt-1.5 text-xs text-zinc-500" title={info.error || info.backend}>
           <span className={`h-1.5 w-1.5 rounded-full ${info.model_ready ? "bg-emerald-500" : info.model_ready === false ? "bg-amber-500" : "bg-rose-500"}`} />
-          {info.model_ready ? "Model ready" : info.model_ready === false ? "Model server not reachable" : "App offline"}
+          {info.starting ? `Starting ${info.starting}…` : info.model_ready ? "Model ready" : info.model_ready === false ? "Model server not reachable" : "App offline"}
         </div>
       </div>
     </nav>

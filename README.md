@@ -18,7 +18,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Speed and memory:** tokens per second under each answer, and a meter for how full the model's memory is
 - **Your own instructions**, saved prompts (type `/`), creativity, notifications and keyboard shortcuts
 - **Get models:** search Hugging Face in the app, see which versions should run on your computer, and download them with pause, resume and a checksum check
-- **Model menu** filled from whatever your server has loaded
+- **Model menu** filled from whatever your server has loaded, or [switch between your own models](#switching-models) that don't fit in memory together
 - **File uploads:** attach with the paperclip, drag and drop, or paste; files stream to `uploads/` in the workspace with a progress bar (up to 50 GB each by default, never overwritten)
 - **File tools:** search, list, read (whole or in part), create folder, write, append, edit, rename/move, each shown as a card you can expand
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
@@ -108,6 +108,18 @@ Any server with `/v1/models` and streaming `/v1/chat/completions` works. File to
 **Context size matters for long chats.** When a chat gets close to the model's limit, the app makes room by itself: it shortens old tool output, then drops the oldest messages and finished steps, and the model carries on from its notes. A reply that gets cut off is continued, and a broken tool call is retried up to 3 times in a row. With `--max-steps 0`, a job can go on for as long as it needs, but details from dropped steps can be forgotten, so start a New chat for a new topic. (Making room ahead of time needs a server that reports its context size, such as llama.cpp.) With llama.cpp you can raise the limit, e.g. `-c 262144 -np 1 --cache-type-k q8_0 --cache-type-v q8_0` for the model's full context with a compact cache.
 
 Tool-calling quality depends heavily on the model. Recent Qwen, Llama, Mistral and similar instruction-tuned models handle it well; small or heavily quantized models slip more often. When a tool call is malformed or rejected, the app shows it as a failed card and nothing changes on disk.
+
+## Switching models
+
+If your computer only has room for one model at a time, `--models-command PROGRAM` lets the model menu close one and start another. The program is a script of yours that answers three commands:
+
+| Command | What it does |
+| --- | --- |
+| `PROGRAM list` | prints `[{"id": "fast", "name": "Fast model", "hint": "Everyday work"}]` |
+| `PROGRAM current` | prints the id of the model that's running, or nothing |
+| `PROGRAM use ID` | stops the running model, starts this one at the `--backend` address, and ends with 0 once it answers. Otherwise it prints what went wrong |
+
+Messages sent during a switch wait for the new model. You can't switch while a reply is being written, and guests can't switch at all.
 
 ## How the tools stay safe
 

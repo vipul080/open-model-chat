@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowDown, Box, Check, ChevronDown, Cpu, Download, FileText, FolderOpen, FolderSearch, Globe, HardDrive, Lightbulb, MoreHorizontal, NotebookPen, PanelLeft, Pencil, SquarePen, Trash2, Upload } from "lucide-react";
-import { S, addChat, again, boot, branch, chatOf, decide, edit, newChat, newId, openChat, removeChat, rename, send, session, setPrefs, showVersion, steer, stop, toast, undo, useStore } from "./store.js";
+import { AlertTriangle, ArrowDown, Box, Check, ChevronDown, Cpu, Loader2, Download, FileText, FolderOpen, FolderSearch, Globe, HardDrive, Lightbulb, MoreHorizontal, NotebookPen, PanelLeft, Pencil, SquarePen, Trash2, Upload } from "lucide-react";
+import { S, addChat, again, boot, branch, chatOf, decide, edit, newChat, newId, openChat, removeChat, rename, send, session, setPrefs, showVersion, steer, stop, switchModel, toast, undo, useStore } from "./store.js";
 import * as db from "./db.js";
 import { grouped } from "./history.js";
 import { download, fileName, fromFile, toBackup, toFile, toMarkdown } from "./transfer.js";
@@ -153,6 +153,7 @@ function Main({ s }) {
   const items = useMemo(() => grouped(s.msgs, s.busy), [s.msgs, s.busy]);
   const used = useMemo(() => { const u = [...s.msgs].reverse().find((m) => m._usage?.prompt_tokens)?._usage; return u ? u.prompt_tokens + (u.completion_tokens || 0) : 0; }, [s.msgs]);
   const stamp = useMemo(() => s.msgs.reduce((n, m) => n + (m.role === "tool" ? 1 : 0) + (m._change?.undone ? 10000 : 0), 0), [s.msgs]);
+  const choice = info.choices?.find((c) => c.id === info.choice);
   const lastText = s.msgs.length - 1, empty = !s.msgs.length && !s.busy;
   const icon = "rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200";
 
@@ -177,11 +178,18 @@ function Main({ s }) {
         <header className="flex items-center gap-1.5 px-3 py-2">
           <button onClick={toggleList} aria-label="Show or hide the chat list" title={`Chat list (${keyName("B")})`} className={`${icon} ${prefs.sidebar ? "md:hidden" : ""}`}><PanelLeft size={18} /></button>
           <button onClick={() => newChat()} aria-label="New chat" title={`New chat (${keyName("O", true)})`} className={`${icon} ${prefs.sidebar ? "md:hidden" : ""}`}><SquarePen size={17} /></button>
-          <Menu label={`Model: ${prefs.model || "none"}`} title={`Models from ${info.backend || "the model server"}`} width="w-72" disabled={!info.models?.length}
+          {info.choices?.length ? <Menu label={`Model: ${info.starting || choice?.name || "none"}`} title="Choose a model" width="w-80" disabled={!!info.starting}
+            className="flex max-w-[45vw] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-zinc-200/60 disabled:opacity-70 sm:max-w-xs dark:hover:bg-zinc-800"
+            button={info.starting ? <><Loader2 size={14} className="shrink-0 animate-spin text-zinc-500" /><span className="truncate">Starting {info.starting}…</span></> : <><span className="truncate">{choice?.name || "Choose a model"}</span><ChevronDown size={14} className="shrink-0 text-zinc-500" /></>}>
+            {(close) => <>
+              {info.choices.map((c) => <MenuItem key={c.id} title={c.name} hint={c.hint} on={c.id === info.choice} icon={c.id === info.choice ? Check : Cpu} onClick={() => { close(); if (c.id !== info.choice || !info.model_ready) switchModel(c); }} />)}
+              <p className="px-2.5 pb-1.5 pt-1 text-[11px] text-zinc-500">One model runs at a time. Switching closes the other one and takes up to a minute.</p>
+            </>}
+          </Menu> : <Menu label={`Model: ${prefs.model || "none"}`} title={`Models from ${info.backend || "the model server"}`} width="w-72" disabled={!info.models?.length}
             className="flex max-w-[45vw] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-zinc-200/60 disabled:opacity-60 sm:max-w-xs dark:hover:bg-zinc-800"
             button={<><span className="truncate">{info.models?.length ? prefs.model : "No model"}</span><ChevronDown size={14} className="shrink-0 text-zinc-500" /></>}>
             {(close) => info.models.map((m) => <MenuItem key={m} title={m} on={m === prefs.model} icon={m === prefs.model ? Check : Cpu} onClick={() => { setPrefs({ model: m }); close(); }} />)}
-          </Menu>
+          </Menu>}
           <div className="min-w-0 flex-1 truncate text-center text-sm text-zinc-500">{chat?.title}</div>
           {info.full_access && <div title="File tools can read and write anywhere on this computer." className="hidden items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 sm:flex dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"><HardDrive size={12} /> Full Mac access</div>}
           <button onClick={() => setView(view?.tab === "files" ? null : { tab: "files", path: "." })} aria-label="Files" title="Files in the workspace" className={icon}><FolderOpen size={18} /></button>
@@ -198,7 +206,7 @@ function Main({ s }) {
         {info.model_ready && (info.api || 1) < 2 && <Banner>The app was updated. Restart it to finish: until then, refreshing the page cuts off a running reply.</Banner>}
         {info.logged && <Banner>{info.shared ? "Your chats here are saved on the owner's computer, and the owner can read them." : "A copy of these chats is being saved in this computer's chat log."}</Banner>}
         {info.model_ready == null && <Banner>Can't reach the app. Your chats are safe; start it again to continue.</Banner>}
-        {info.model_ready === false && !empty && <Banner>Can't reach the model server{info.backend ? ` at ${info.backend}` : ""}. Start it to continue.</Banner>}
+        {info.model_ready === false && !empty && !info.starting && <Banner>Can't reach the model server{info.backend ? ` at ${info.backend}` : ""}. Start it to continue.</Banner>}
 
         <main ref={scroller} onScroll={onScroll} className="relative min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-3xl px-4 pb-6 pt-4">
@@ -242,7 +250,7 @@ function Empty({ onPick, info, tools }) {
         {!tools ? "I can talk, but not touch files, because Tools are off." : info.full_access ? <>I can work with files anywhere on this Mac. New files go in <span className="font-mono">{place}</span>.</>
           : <>I can make and edit files{info.commands !== false ? " and run commands" : ""} in <span className="break-all font-mono text-[13px] text-zinc-700 dark:text-zinc-300">{place}</span>.</>}
       </p>
-      {info.model_ready === false && <p className="mt-4 max-w-md rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Can't reach a model server{info.backend ? <> at <span className="font-mono">{info.backend}</span></> : ""}. Start Ollama, LM Studio, llama.cpp or another compatible server.</p>}
+      {info.model_ready === false && !info.starting && <p className="mt-4 max-w-md rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Can't reach a model server{info.backend ? <> at <span className="font-mono">{info.backend}</span></> : ""}. Start Ollama, LM Studio, llama.cpp or another compatible server.</p>}
       <div className="mt-8 grid w-full max-w-xl gap-2 sm:grid-cols-2">
         {SUGGESTIONS.map(([Icon, t, q]) => (
           <button key={t} onClick={() => onPick(q)} className="group flex items-start gap-3 rounded-2xl border border-zinc-200 bg-white/80 px-4 py-3.5 backdrop-blur-sm text-left transition hover:-translate-y-0.5 hover:border-accent-400 hover:shadow-lg hover:shadow-accent-500/10 dark:border-zinc-800 dark:bg-zinc-900/75 dark:hover:border-accent-500">
