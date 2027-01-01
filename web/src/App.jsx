@@ -8,6 +8,7 @@ import { Changes, LiveTurn, Message, StepGroup, fmtSize } from "./messages.jsx";
 import { Composer } from "./composer.jsx";
 import { SearchBox, Sidebar } from "./sidebar.jsx";
 import { SettingsBox } from "./settings.jsx";
+import { ModelsBox } from "./models.jsx";
 import { Panel } from "./panel.jsx";
 import { Orb } from "./orb.jsx";
 import { VoiceMode } from "./voicemode.jsx";
@@ -168,7 +169,7 @@ function Main({ s }) {
       )}
       {phoneList && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setPhoneList(false)} />}
       <div className={`${phoneList ? "fixed inset-y-0 left-0 z-40 block" : "hidden"} ${prefs.sidebar ? "md:relative md:z-20 md:block" : "md:hidden"}`}>
-        <Sidebar chats={chats} active={s.id} info={info} onClose={toggleList} onSearch={() => { setPhoneList(false); setBox("search"); }} onSettings={() => { setPhoneList(false); setBox("settings"); }}
+        <Sidebar chats={chats} active={s.id} info={info} onClose={toggleList} onSearch={() => { setPhoneList(false); setBox("search"); }} onSettings={() => { setPhoneList(false); setBox("settings"); }} onModels={() => { setPhoneList(false); setBox("models"); }}
           onImport={importFiles} after={() => { setPhoneList(false); taRef.current?.focus(); }} />
       </div>
 
@@ -221,8 +222,9 @@ function Main({ s }) {
       {view && <Panel view={view} setView={setView} notes={s.notes} stamp={stamp} />}
       {voice.open && <VoiceMode s={s} onSettings={() => setBox("settings")} />}
       {box === "search" && <SearchBox onClose={() => { setBox(""); taRef.current?.focus(); }} />}
+      {box === "models" && <ModelsBox onClose={() => setBox("")} />}
       {box === "settings" && <SettingsBox prefs={prefs} info={info} onClose={() => setBox("")} onExportAll={exportAll} />}
-      <Toasts list={S.toasts} />
+      {box !== "models" && box !== "settings" && <Toasts list={S.toasts} />}
     </div>
   );
 }

@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Download, Plus, Trash2, X } from "lucide-react";
-import { S, removeAll, setPrefs, toast } from "./store.js";
+import { S, removeAll, setPrefs, toast, useStore } from "./store.js";
 import { Orb } from "./orb.jsx";
 import { VoiceSettings } from "./voicemode.jsx";
-import { keyName } from "./ui.jsx";
+import { Toasts, keyName } from "./ui.jsx";
 
 const field = "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-accent-400 dark:border-zinc-700 dark:bg-zinc-950";
 const btn = "flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800";
@@ -23,6 +23,7 @@ const Section = ({ title, children }) => <section className="border-t border-zin
 export function SettingsBox({ prefs, info, onClose, onExportAll }) {
   const box = useRef(null);
   const [sure, setSure] = useState(false);
+  useStore();
   useEffect(() => { box.current.showModal(); }, []);
   const notify = async (on) => {
     if (on && Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted")
@@ -34,6 +35,7 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
   return (
     <dialog ref={box} aria-label="Settings" onClose={onClose} onMouseDown={(e) => { if (e.target === box.current) onClose(); }}
       className="m-auto max-h-[86vh] w-[min(620px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-zinc-200 bg-white p-0 text-zinc-900 shadow-2xl backdrop:bg-black/40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+      <Toasts list={S.toasts} />
       <div className="flex max-h-[86vh] flex-col">
         <div className="flex items-center border-b border-zinc-200 px-6 py-3.5 dark:border-zinc-800">
           <h2 className="flex-1 font-display text-lg font-semibold">Settings</h2>

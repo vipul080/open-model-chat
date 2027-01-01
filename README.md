@@ -17,6 +17,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Files panel:** browse, read, edit, play and download what's in the workspace
 - **Speed and memory:** tokens per second under each answer, and a meter for how full the model's memory is
 - **Your own instructions**, saved prompts (type `/`), creativity, notifications and keyboard shortcuts
+- **Get models:** search Hugging Face in the app, see which versions should run on your computer, and download them with pause, resume and a checksum check
 - **Model menu** filled from whatever your server has loaded
 - **File uploads:** attach with the paperclip, drag and drop, or paste; files stream to `uploads/` in the workspace with a progress bar (up to 50 GB each by default, never overwritten)
 - **File tools:** search, list, read (whole or in part), create folder, write, append, edit, rename/move, each shown as a card you can expand
@@ -29,7 +30,7 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Thinking control** (Default / Fast / Balanced / Deep) for reasoning models that support it
 - **Five colour themes** (Aurora, Ember, Nebula, Rose, Mono), each in light and dark, with an orb that swirls while the model works. Turn the movement off under **Settings → Moving effects**
 - A layout that **works on a phone**
-- **Tiny backend:** one Python file using only the standard library, plus a React + Tailwind UI
+- **Tiny backend:** two Python files using only the standard library, plus a React + Tailwind UI
 
 ## Quick start
 
@@ -129,6 +130,16 @@ Still: point `--workspace` at a folder you're comfortable letting a model write 
 ## Making pictures
 
 `--image-command PROGRAM` gives the model a `make_image` tool. The app runs `PROGRAM prompt width height output.png`, so a few lines of shell around any local image generator are enough. Pictures are saved in `images/` in the workspace and shown in the chat. Before each picture the app asks the model server to free its memory (`POST /v1/memory/release`, which Splash supports) and holds new messages back until the picture is done. With a server that can't do that, make sure both models fit in memory.
+
+## Getting models
+
+Open **Get models** in the side panel to search [Hugging Face](https://huggingface.co) for GGUF or MLX models, or paste a model's link.
+
+- **Will it run here?** Each version is marked *Should run well*, *Tight fit* or *Too big*, from its file sizes and your computer's memory. It's an estimate. If your model server is Splash, the app also says whether it can load that type of model.
+- **Downloads** run one at a time, can be paused, and go on after a dropped connection or a restart. Every file is checked against the checksum on Hugging Face. Only data files are downloaded, never code, and 5 GB of disk space is always kept free.
+- **Shared files** you already have from another version of the same model are used again instead of downloaded twice.
+- Models are saved in `~/Models`; change that with `--models-dir`. Start a new model in your model server to chat with it.
+- Models that need you to accept terms or sign in can't be downloaded here. Guests (`--password`) can't search or download.
 
 ## Sharing with someone else
 

@@ -39,6 +39,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # also when Python is started in isolated mode
+import hub  # noqa: E402
+
 DIST = (HERE / "web" / "dist").resolve()
 MAX_READ = 200_000
 CMD_TIMEOUT = 300      # seconds for a foreground command
@@ -69,6 +72,7 @@ CFG = {
     "max_steps": 200,    # tool steps per message; 0 = no limit (the Stop button still works)
     "image_command": None,  # a program that makes a picture: gives the model the make_image tool
     "chat_log": None,    # a folder: keep a readable copy of every chat there; the page then shows a notice saying so
+    "models_dir": Path.home() / "Models",  # downloaded models go here (the Get models page)
     "max_upload": 50 * 1024 ** 3,  # bytes per uploaded file (set with --max-upload-gb)
 }
 
@@ -260,6 +264,19 @@ def raise_backend_error(code, detail):
 
 
 _N_CTX = {"n": None, "at": 0.0}
+
+
+HUB = None  # the model finder (hub.py); stays off in password mode, so guests can't download anything
+
+
+def engine_name():
+    """The model server's own name if it gives one ("splash"), for checking which models it can load."""
+    try:
+        root = CFG["base_url"].rstrip("/")
+        with urllib.request.urlopen((root if root.endswith("/v1") else root + "/v1") + "/models", timeout=3) as r:
+            return str((json.load(r).get("data") or [{}])[0].get("owned_by") or "").lower()
+    except Exception:
+        return "splash" if shutil.which("splash") and not CFG["base_url"].startswith("http://127.0.0.1:11434") else ""
 
 
 def context_size():
@@ -1688,6 +1705,16 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/notes":
             cid = (query.get("chat") or [""])[0]
             return self._json({"notes": read_notes(cid)})
+        if url.path in ("/api/hub/search", "/api/hub/downloads"):
+            if not HUB:
+                return self._json({"error": "Model downloads are off here."}, 403)
+            try:
+                if url.path.endswith("downloads"):
+                    return self._json(HUB.status())
+                get = lambda k: (query.get(k) or [""])[0]
+                return self._json(HUB.search(get("q"), get("sort"), get("format")))
+            except hub.HubError as e:
+                return self._json({"error": str(e)})
         if self.path == "/api/info":
             try:
                 models, ready, error = list_models(), True, ""
@@ -1697,7 +1724,7 @@ class Handler(BaseHTTPRequestHandler):
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
-                               "voice": voice_possible(), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"],
+                               "voice": voice_possible(), "hub": bool(HUB), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"],
                                "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
@@ -1765,6 +1792,22 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json({"done": done, "error": "bad request"}, 400)
             return self._json({"done": done})
+        if self.path == "/api/hub":  # {"do": "download", "repo", "key"} or {"do": "pause" | "resume" | "remove" | "reveal", "id"}
+            if not HUB:
+                return self._json({"error": "Model downloads are off here."}, 403)
+            try:
+                req = json.loads(self.rfile.read(min(65536, int(self.headers.get("Content-Length", 0)))))
+                if req["do"] == "download":
+                    HUB.download(str(req["repo"]), str(req["key"]))
+                elif req["do"] in ("pause", "resume", "remove", "reveal"):
+                    getattr(HUB, req["do"])(str(req["id"]))
+                else:
+                    raise ValueError
+                return self._json(HUB.status())
+            except hub.HubError as e:
+                return self._json({"error": str(e)})
+            except Exception:
+                return self._json({"error": "bad request"}, 400)
         if self.path == "/api/approve":
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -1947,6 +1990,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global HUB
     env = os.environ.get
     ap = argparse.ArgumentParser(description="Local chat UI with file tools for any OpenAI-compatible model server.")
     ap.add_argument("--backend", default=env("OMC_BACKEND", CFG["base_url"]),
@@ -1969,6 +2013,8 @@ def main():
                     help="turn off the run_command tools (file tools only)")
     ap.add_argument("--image-command", default=env("OMC_IMAGE_COMMAND", ""), metavar="PROGRAM",
                     help="let the model make pictures with this program, run as: PROGRAM prompt width height output.png")
+    ap.add_argument("--models-dir", default=env("OMC_MODELS_DIR", str(CFG["models_dir"])), metavar="FOLDER",
+                    help="where models you download in the app are kept (default ~/Models)")
     ap.add_argument("--chat-log", default=env("OMC_CHAT_LOG", ""), metavar="FOLDER",
                     help="keep a readable copy of every chat in this folder (outside the workspace). Everyone using the page sees a notice about it.")
     a = ap.parse_args()
@@ -1987,6 +2033,8 @@ def main():
         if CFG["chat_log"] == CFG["workspace"] or CFG["workspace"] in CFG["chat_log"].parents:
             sys.exit("--chat-log must be outside the workspace, so the model and guests can't read or change it.")
         CFG["chat_log"].mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not CFG["password"]:
+        HUB = hub.Hub(Path(a.models_dir).expanduser().resolve(), engine_name)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}"
