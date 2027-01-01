@@ -211,7 +211,7 @@ function handle(s, ev) {
   if (ev.type === "step") { s.live = { reasoning: "", content: "" }; changedSoon(); }
   else if (ev.type === "interrupted") { s.live = { reasoning: "", content: "", status: "Reading your new message" }; changedSoon(); }
   else if (ev.type === "status") live({ status: ev.text, approval: null });
-  else if (ev.type === "reasoning") live({ status: "", reasoning: (s.live?.reasoning || "") + ev.text });
+  else if (ev.type === "reasoning") live({ status: "Thinking", reasoning: (s.live?.reasoning || "") + ev.text });
   else if (ev.type === "content") live({ status: "", content: (s.live?.content || "") + ev.text });
   else if (ev.type === "notes") { s.notes = ev.text || ""; changedSoon(); }
   else if (ev.type === "message") { s.live = { reasoning: "", content: "" }; add({ ...ev.message, _reasoning: ev.reasoning, _usage: ev.usage }); }

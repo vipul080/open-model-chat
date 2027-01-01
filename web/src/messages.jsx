@@ -218,18 +218,25 @@ export const Changes = memo(function Changes({ items, busy, on }) {
 export function LiveTurn({ live, since, onDecide, onPreview }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const step = useRef({ what: "", at: 0 });
   if (live.approval) return <ApprovalCard ev={live.approval} onDecide={onDecide} />;
   const [thinkTag, body] = splitThink(live.content || "");
-  const reasoning = live.reasoning || thinkTag, writing = body.trim().length > 0, sec = Math.max(0, Math.round((now - since) / 1000));
+  const reasoning = live.reasoning || thinkTag, writing = body.trim().length > 0;
+  // How long this step has taken (the number of lines changing doesn't start it again), and the whole reply when that is longer.
+  const label = (live.status || (reasoning ? "Thinking" : "Working")).replace(/…$/, ""), what = label.replace(/ \(\d+ lines\)$/, "").replace(/ step \d+ of \d+$/, "");
+  if (step.current.what !== what) step.current = { what, at: step.current.what ? Date.now() : since };
+  const secs = (from) => Math.max(0, Math.round((now - from) / 1000)), part = secs(step.current.at), all = secs(since);
+  const time = (n) => n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`;
+  const line = <span className="min-w-0 break-words">{label} · {time(part)}{all > part + 5 && <span className="text-zinc-400 dark:text-zinc-500"> ({time(all)} in total)</span>}</span>;
   return (
     <div className="flex flex-col gap-2">
       {reasoning && <Reasoning text={reasoning} open={!writing} live={!writing} />}
       {writing ? (
-        <div className="flex gap-3"><Avatar live /><div className="prose-chat cursor-blink min-w-0 flex-1 pt-1 text-[15px]"><LiveMarkdown text={body} onPreview={onPreview} /></div></div>
+        <div className="flex gap-3"><Avatar live /><div className="prose-chat cursor-blink min-w-0 flex-1 pt-1 text-[15px]"><LiveMarkdown text={body} onPreview={onPreview} />{live.status && <p role="status" className="text-sm text-zinc-500 dark:text-zinc-400">{line}</p>}</div></div>
       ) : (
         <div role="status" className="flex items-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
           <Avatar live />
-          {(live.status || (reasoning ? "Thinking" : "Reading your message")).replace(/…$/, "")} · {sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`}
+          {line}
         </div>
       )}
     </div>

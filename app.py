@@ -1199,6 +1199,34 @@ class Interrupted(Exception):
     """The user sent a message while the model was generating; this step is dropped and redone with it."""
 
 
+# What the page says while the model writes a tool call, and while the tool runs.
+WRITING = {"write_file": "Writing", "append_file": "Adding to", "edit_file": "Editing", "update_notes": "Updating its notes",
+           "run_command": "Writing a command", "make_image": "Describing a picture"}
+DOING = {"list_folder": "Looking in", "read_file": "Opening", "search_files": "Searching files", "run_command": "Running",
+         "command_output": "Checking a command", "stop_command": "Stopping a command", "write_file": "Saving", "append_file": "Saving",
+         "edit_file": "Saving", "make_image": "Getting ready to make a picture"}
+
+
+def writing_status(name, raw):
+    """'Writing index.html (120 lines)' from a tool call that is still being written."""
+    label = WRITING.get(name, "Choosing the next step")
+    if label in ("Writing", "Adding to", "Editing"):
+        path = re.search(r'"path"\s*:\s*"((?:[^"\\]|\\.)+)"', raw[:2000])
+        label += " " + (path.group(1).replace("\\", "/").rstrip("/").split("/")[-1][:60] if path else "a file")
+        lines = raw.count("\\n")
+        label += f" ({lines} lines)" if lines > 1 else ""
+    return label
+
+
+def doing_status(name, args):
+    label = DOING.get(name, "Working")
+    what = args.get("command") if name == "run_command" else args.get("path") if label in ("Looking in", "Opening", "Saving") else ""
+    what = " ".join(str(what or "").split())
+    if label in ("Opening", "Saving", "Looking in"):
+        what = what.rstrip("/").split("/")[-1] or "the folder"
+    return f"{label} {what[:60]}{'…' if len(what) > 60 else ''}".strip()
+
+
 def call_model(model, messages, effort, use_tools, on_event, should_stop=lambda: False, options=None):
     """Stream one model turn. Calls on_event('content'|'reasoning', text). Returns (message, reasoning, usage).
     If should_stop() becomes true, closes the stream (which stops generation) and raises Interrupted."""
@@ -1241,6 +1269,7 @@ def _call_model(model, messages, effort, use_tools, on_event, should_stop, optio
 
     content, reasoning, calls, usage, cut_off = [], [], {}, None, False
     timings, first, last, complete = {}, 0.0, 0.0, False
+    told, told_at = "", 0.0
     with resp as r:
         for raw in r:
             if should_stop():
@@ -1284,6 +1313,12 @@ def _call_model(model, messages, effort, use_tools, on_event, should_stop, optio
                     if fn.get("arguments"):
                         a = fn["arguments"]
                         cur["function"]["arguments"] += a if isinstance(a, str) else json.dumps(a)
+                    if time.time() - told_at > 0.7:
+                        now = writing_status(cur["function"]["name"], cur["function"]["arguments"])
+                        told_at = time.time()
+                        if now != told:
+                            told = now
+                            on_event("status", now)
     if not complete and should_stop():
         raise Interrupted()
     made = (usage or {}).get("completion_tokens") or 0
@@ -1375,6 +1410,7 @@ def answer(run, req):
         for _ in (range(CFG["max_steps"]) if CFG["max_steps"] > 0 else itertools.count()):
             inject(run.take_steered())
             emit("step")
+            emit("status", text="Going over the results" if messages[-1].get("role") == "tool" else "Reading your message")
             try:
                 asst, reasoning, usage = call_model(model, with_notes(messages, chat_id, tool_steps) if use_tools else messages,
                                                    effort, use_tools, lambda k, t: emit(k, text=t),
@@ -1462,6 +1498,7 @@ def answer(run, req):
                     if name in COMMAND_TOOLS and not (auto_run and CFG["commands"]) and CFG["commands"] \
                             and not run.approved(name, args):
                         raise ToolError("the user declined to run this command")
+                    emit("status", text=doing_status(name, args if isinstance(args, dict) else {}))
                     if name == "update_notes":
                         result, ok = save_notes(chat_id, args.get("notes")), True
                         emit("notes", text=read_notes(chat_id))
