@@ -5,7 +5,7 @@ import { setPrefs } from "./store.js";
 import { useVoice } from "./voice.js";
 import { Menu, MenuItem, modKey } from "./ui.jsx";
 
-const EFFORT = [["default", "Default", "Whatever the model normally does"], ["off", "Fast", "Answer without thinking first"], ["low", "Balanced", "Think a little"], ["high", "Deep", "Think longest, for hard problems"]];
+const EFFORT = [["default", "Default", "Whatever the model normally does"], ["off", "Fast", "Answer without thinking first"], ["low", "Balanced", "Think a little"], ["high", "Deep", "Think longer, for hard problems"], ["xhigh", "Max", "Think longest. Best for big coding jobs; slower to answer"]];
 const CHIP = "flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition disabled:opacity-40";
 const QUIET = "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-200";
 
