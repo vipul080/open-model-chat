@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Download, Plus, Trash2, X } from "lucide-react";
 import { S, removeAll, setPrefs, toast } from "./store.js";
+import { Orb } from "./orb.jsx";
 import { keyName } from "./ui.jsx";
 
-const field = "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-400 dark:border-zinc-700 dark:bg-zinc-950";
+const field = "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-accent-400 dark:border-zinc-700 dark:bg-zinc-950";
 const btn = "flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800";
 
 function Switch({ on, set, title, hint, disabled }) {
@@ -11,11 +12,12 @@ function Switch({ on, set, title, hint, disabled }) {
     <label className="flex cursor-pointer items-center gap-4 py-1.5">
       <span className="flex-1"><span className="block text-sm">{title}</span>{hint && <span className="block text-xs text-zinc-500">{hint}</span>}</span>
       <input type="checkbox" role="switch" checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} className="peer sr-only" />
-      <span className="relative h-5 w-9 shrink-0 rounded-full bg-zinc-300 transition after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-indigo-600 peer-checked:after:translate-x-4 peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-400 dark:bg-zinc-700" />
+      <span className="relative h-5 w-9 shrink-0 rounded-full bg-zinc-300 transition after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition peer-checked:bg-accent-600 peer-checked:after:translate-x-4 peer-focus-visible:ring-2 peer-focus-visible:ring-accent-400 dark:bg-zinc-700" />
     </label>
   );
 }
-const Section = ({ title, children }) => <section className="border-t border-zinc-200 px-6 py-4 first:border-0 dark:border-zinc-800"><h3 className="mb-2 text-sm font-semibold">{title}</h3>{children}</section>;
+const LOOKS = [["aurora", "Aurora"], ["ember", "Ember"], ["nebula", "Nebula"], ["rose", "Rose"], ["mono", "Mono"]];
+const Section = ({ title, children }) => <section className="border-t border-zinc-200 px-6 py-4 first:border-0 dark:border-zinc-800"><h3 className="mb-2 font-display text-[15px] font-semibold">{title}</h3>{children}</section>;
 
 export function SettingsBox({ prefs, info, onClose, onExportAll }) {
   const box = useRef(null);
@@ -33,7 +35,7 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
       className="m-auto max-h-[86vh] w-[min(620px,calc(100vw-24px))] overflow-hidden rounded-2xl border border-zinc-200 bg-white p-0 text-zinc-900 shadow-2xl backdrop:bg-black/40 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
       <div className="flex max-h-[86vh] flex-col">
         <div className="flex items-center border-b border-zinc-200 px-6 py-3.5 dark:border-zinc-800">
-          <h2 className="flex-1 text-base font-semibold">Settings</h2>
+          <h2 className="flex-1 font-display text-lg font-semibold">Settings</h2>
           <button onClick={onClose} aria-label="Close settings" className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"><X size={17} /></button>
         </div>
         <div className="overflow-y-auto">
@@ -44,6 +46,13 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
                   className={`flex-1 rounded-md px-2 py-1.5 text-xs font-medium ${prefs.theme === v ? "bg-white shadow-sm dark:bg-zinc-950" : "text-zinc-500 dark:text-zinc-400"}`}>{l}</button>
               ))}
             </div>
+            <div className="mb-2 grid grid-cols-5 gap-1" role="radiogroup" aria-label="Colour">
+              {LOOKS.map(([v, l]) => (
+                <button key={v} role="radio" aria-checked={prefs.look === v} data-look={v} onClick={() => setPrefs({ look: v })}
+                  className={`look flex flex-col items-center gap-2 rounded-xl border py-3 text-xs font-medium ${prefs.look === v ? "border-accent-500 bg-accent-500/10" : "border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800"}`}><Orb size={30} />{l}</button>
+              ))}
+            </div>
+            <Switch title="Moving effects" hint="The swirl and the light around the message box while the model works" on={prefs.motion} set={(v) => setPrefs({ motion: v })} />
             <Switch title="Enter sends the message" hint={prefs.enterSends ? "Shift+Enter starts a new line" : `Enter starts a new line, ${keyName("Enter")} sends`} on={prefs.enterSends} set={(v) => setPrefs({ enterSends: v })} />
             {typeof Notification !== "undefined" && <Switch title="Notify me when a reply is ready" hint="Or when the model needs your OK, while you're in another window" on={prefs.notify && Notification.permission === "granted"} set={notify} />}
           </Section>
@@ -52,7 +61,7 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
             <p className="mb-1.5 text-xs text-zinc-500">Added to every chat, for example what you work on or how you like answers.</p>
             <textarea id="own" rows={4} maxLength={20000} value={prefs.instructions} onChange={(e) => setPrefs({ instructions: e.target.value })} placeholder="Keep answers short. I use Blender 5 and Python." className={field + " resize-y"} />
             <div className="mt-3"><Switch title="Set the creativity myself" hint={temp == null ? "The model server's own setting is used" : `Temperature ${temp.toFixed(1)}: lower is steadier, higher is more varied`} on={temp != null} set={(v) => setPrefs({ temperature: v ? 0.7 : null })} /></div>
-            {temp != null && <input type="range" min="0" max="1.5" step="0.1" value={temp} aria-label="Temperature" onChange={(e) => setPrefs({ temperature: Number(e.target.value) })} className="w-full accent-indigo-600" />}
+            {temp != null && <input type="range" min="0" max="1.5" step="0.1" value={temp} aria-label="Temperature" onChange={(e) => setPrefs({ temperature: Number(e.target.value) })} className="w-full accent-accent-600" />}
           </Section>
           <Section title="Saved prompts">
             <p className="mb-2 text-xs text-zinc-500">Type / in an empty message box to use one.</p>

@@ -1,13 +1,14 @@
 {
   "name": "open-model-chat-ui",
   "private": true,
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build"
   },
   "dependencies": {
+    "@fontsource/chakra-petch": "5.3.1",
     "highlight.js": "11.13.0",
     "katex": "0.16.47",
     "lucide-react": "0.460.0",

@@ -39,7 +39,7 @@ export function Toasts({ list }) {
       {list.map((t) => (
         <div key={t.id} className="pointer-events-auto flex max-w-lg items-center gap-3 rounded-xl bg-zinc-900 px-4 py-2.5 text-sm text-white shadow-xl dark:bg-zinc-100 dark:text-zinc-900">
           <span className="min-w-0 break-words">{t.text}</span>
-          {t.action && <button onClick={() => { t.action.run(); closeToast(t.id); }} className="shrink-0 font-semibold text-indigo-300 hover:underline dark:text-indigo-600">{t.action.label}</button>}
+          {t.action && <button onClick={() => { t.action.run(); closeToast(t.id); }} className="shrink-0 font-semibold text-accent-300 hover:underline dark:text-accent-600">{t.action.label}</button>}
           <button onClick={() => closeToast(t.id)} aria-label="Close" className="shrink-0 opacity-60 hover:opacity-100"><X size={14} /></button>
         </div>
       ))}

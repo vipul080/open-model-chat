@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { FileText, Loader2, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Sparkles, Trash2, Upload } from "lucide-react";
+import { FileText, Loader2, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Trash2, Upload } from "lucide-react";
 import { S, newChat, openChat, patchChat, removeChat, rename } from "./store.js";
 import * as db from "./db.js";
 import { findIn, shown, splitThink } from "./history.js";
+import { Orb } from "./orb.jsx";
 import { keyName } from "./ui.jsx";
 
 const DAY = 86400000;
@@ -24,10 +25,10 @@ export function Sidebar({ chats, active, info, onClose, onSearch, onSettings, on
   const pick = useRef(null);
   const row = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-zinc-700 hover:bg-zinc-200/60 dark:text-zinc-300 dark:hover:bg-zinc-800/70";
   return (
-    <nav aria-label="Chats" className="flex h-full w-72 shrink-0 flex-col border-r border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900">
+    <nav aria-label="Chats" className="flex h-full w-72 shrink-0 flex-col border-r border-zinc-200 bg-zinc-100 dark:border-zinc-800/80 dark:bg-zinc-900 md:bg-zinc-100/70 md:dark:bg-zinc-900/60">
       <div className="flex items-center gap-2.5 px-3 pb-2 pt-3">
-        <div className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white"><Sparkles size={16} /></div>
-        <div className="flex-1 text-[15px] font-semibold tracking-tight">Open Model Chat</div>
+        <Orb size={28} live={chats.some((c) => S.sessions.get(c.id)?.busy)} />
+        <div className="flex-1 font-display text-base font-semibold">Open Model Chat</div>
         <button onClick={onClose} aria-label="Hide the chat list" title={`Hide the chat list (${keyName("B")})`} className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"><PanelLeftClose size={17} /></button>
       </div>
       <div className="px-2">
@@ -71,17 +72,17 @@ function Row({ c, on, running, asking, after }) {
     const done = () => { rename(c.id, name); setName(null); };
     return <input autoFocus value={name} aria-label="Chat name" maxLength={120} onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} onBlur={done}
       onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" && !e.nativeEvent.isComposing) done(); if (e.key === "Escape") setName(null); }}
-      className="w-full rounded-lg border border-indigo-400 bg-white px-2.5 py-1.5 text-sm outline-none dark:bg-zinc-950" />;
+      className="w-full rounded-lg border border-accent-400 bg-white px-2.5 py-1.5 text-sm outline-none dark:bg-zinc-950" />;
   }
   const item = "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800";
   return (
-    <div ref={box} className={`group relative flex items-center rounded-lg ${on ? "bg-white shadow-sm dark:bg-zinc-800" : "hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60"}`}>
+    <div ref={box} className={`group relative flex items-center rounded-lg ${on ? "bg-white shadow-sm before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-accent-500 dark:bg-zinc-800/80" : "hover:bg-zinc-200/60 dark:hover:bg-zinc-800/60"}`}>
       <button onClick={() => { openChat(c.id); after(); }} onDoubleClick={() => setName(c.title)} aria-current={on ? "page" : undefined} title={c.title}
         className={`flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2.5 text-left text-sm ${c.unread ? "font-semibold" : ""}`}>
         <span className="truncate">{c.title}</span>
         {asking ? <span className="shrink-0 rounded bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">Needs you</span>
-          : running ? <Loader2 size={12} aria-label="Writing" className="shrink-0 animate-spin text-indigo-500" />
-          : c.unread ? <span aria-label="New reply" className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500" /> : null}
+          : running ? <Loader2 size={12} aria-label="Writing" className="shrink-0 animate-spin text-accent-500" />
+          : c.unread ? <span aria-label="New reply" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-500" /> : null}
       </button>
       <button onClick={() => setMenu(!menu)} aria-label={`Options for ${c.title}`} aria-expanded={menu}
         className={`mr-1 rounded-md p-1 text-zinc-500 hover:bg-zinc-300/60 focus:opacity-100 group-hover:opacity-100 dark:hover:bg-zinc-700 [@media(hover:none)]:opacity-100 ${menu || on ? "" : "opacity-0"}`}><MoreHorizontal size={15} /></button>

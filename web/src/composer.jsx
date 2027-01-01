@@ -16,7 +16,7 @@ function Meter({ used, max }) {
       className="flex h-8 items-center gap-1.5 px-1.5 text-xs tabular-nums text-zinc-500">
       <svg width="18" height="18" viewBox="0 0 18 18" className="-rotate-90" aria-hidden="true">
         <circle cx="9" cy="9" r="7" fill="none" strokeWidth="2.5" className="stroke-zinc-200 dark:stroke-zinc-700" />
-        <circle cx="9" cy="9" r="7" fill="none" strokeWidth="2.5" strokeDasharray={`${f * c} ${c}`} className={f > 0.75 ? "stroke-amber-500" : "stroke-indigo-500"} />
+        <circle cx="9" cy="9" r="7" fill="none" strokeWidth="2.5" strokeDasharray={`${f * c} ${c}`} className={f > 0.75 ? "stroke-amber-500" : "stroke-accent-500"} />
       </svg>
       <span className="chip-label">{Math.round(f * 100)}%</span><span className="sr-only">of the model's memory used</span>
     </div>
@@ -50,12 +50,14 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
     <div className="px-4 pb-4 pt-2">
       <div className="composer mx-auto max-w-3xl">
         {pending.map((p) => (
-          <div key={p.id} className="mb-1.5 flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/30 dark:text-indigo-300">
+          <div key={p.id} className="mb-1.5 flex items-center gap-2 rounded-xl border border-accent-200 bg-accent-50/70 px-3 py-1.5 text-xs text-accent-800 dark:border-accent-900/60 dark:bg-accent-950/30 dark:text-accent-300">
             <Loader2 size={12} className="shrink-0 animate-spin" /><span className="min-w-0 flex-1 truncate">{p.text || "(attachments)"}</span>
             <span className="shrink-0 opacity-80">Sent. It'll read this right away</span>
           </div>
         ))}
-        <div className="relative rounded-2xl border border-zinc-200 bg-white p-2 shadow-sm transition focus-within:border-indigo-400 dark:border-zinc-700 dark:bg-zinc-900">
+        <div className="relative">
+        <div className={`orbit ${busy ? "orbit-on" : ""}`} />
+        <div className={`relative rounded-[1.2rem] border bg-white p-2 shadow-xl shadow-zinc-950/5 transition dark:bg-zinc-900 dark:shadow-black/30 ${busy ? "orbit-glow border-transparent" : "border-zinc-200 focus-within:border-accent-400 dark:border-zinc-700/80 dark:focus-within:border-accent-500"}`}>
           {q != null && !hide && (
             <div role="listbox" aria-label="Saved prompts" className="absolute inset-x-0 bottom-full mb-2 max-h-64 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
               {found.map((p, i) => (
@@ -71,8 +73,8 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
               {files.map((f) => (
                 <span key={f.id} title={f.error || f.path || f.name} className={`relative flex items-center gap-1.5 overflow-hidden rounded-lg border px-2.5 py-1 text-xs ${f.status === "error"
                   ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300" : "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>
-                  {f.status === "uploading" && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-indigo-500 transition-all" style={{ width: `${f.pct || 0}%` }} />}
-                  {f.status === "uploading" ? <Loader2 size={12} className="animate-spin" /> : f.status === "error" ? <AlertTriangle size={12} /> : <FileText size={12} className="text-indigo-500" />}
+                  {f.status === "uploading" && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-accent-500 transition-all" style={{ width: `${f.pct || 0}%` }} />}
+                  {f.status === "uploading" ? <Loader2 size={12} className="animate-spin" /> : f.status === "error" ? <AlertTriangle size={12} /> : <FileText size={12} className="text-accent-500" />}
                   <span className="max-w-[180px] truncate">{f.name}</span>
                   <span className="text-zinc-500">{f.status === "error" ? f.error : f.status === "uploading" ? `${f.pct || 0}% of ${fmtSize(f.size)}` : fmtSize(f.size)}</span>
                   <button onClick={() => onRemoveFile(f.id)} aria-label={`Remove ${f.name}`} className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-700"><X size={11} /></button>
@@ -91,7 +93,7 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
               {(close) => EFFORT.map(([v, l, h]) => <MenuItem key={v} title={l} hint={h} on={prefs.effort === v} icon={prefs.effort === v ? Check : Brain} onClick={() => { setPrefs({ effort: v }); close(); }} />)}
             </Menu>
             <button onClick={() => setPrefs({ tools: !prefs.tools })} aria-pressed={prefs.tools} title={prefs.tools ? "The model can work with files" + (commands ? " and run commands" : "") : "The model can only talk"}
-              className={`${CHIP} ${prefs.tools ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300" : QUIET}`}><Wrench size={14} /> <span className="chip-label">Tools {prefs.tools ? "on" : "off"}</span></button>
+              className={`${CHIP} ${prefs.tools ? "bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300" : QUIET}`}><Wrench size={14} /> <span className="chip-label">Tools {prefs.tools ? "on" : "off"}</span></button>
             {prefs.tools && commands && (
               <button onClick={() => setPrefs({ autoRun: !prefs.autoRun })} aria-pressed={turbo} title={turbo ? "Commands run without asking. Click to be asked before each one." : "Turbo: run commands without asking each time"}
                 className={`${CHIP} ${turbo ? "bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300" : QUIET}`}><Zap size={14} fill={turbo ? "currentColor" : "none"} /> <span className="chip-label">Turbo {turbo ? "on" : "off"}</span></button>
@@ -100,10 +102,11 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
             <Meter used={used} max={info.context} />
             {(!busy || canSend) && (
               <button onClick={onSend} disabled={!canSend} aria-label={uploading ? "Uploading" : "Send"} title={uploading ? "Uploading" : busy ? "Send now: the model reads it right away" : "Send"}
-                className="grid h-8 w-8 place-items-center rounded-lg bg-indigo-600 text-white transition hover:bg-indigo-500 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"><ArrowUp size={17} /></button>
+                className="grid h-8 w-8 place-items-center rounded-lg bg-accent-600 text-white transition hover:bg-accent-700 disabled:bg-zinc-200 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"><ArrowUp size={17} /></button>
             )}
             {busy && <button onClick={onStop} aria-label="Stop" title="Stop (Esc)" className="grid h-8 w-8 place-items-center rounded-lg bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"><Square size={13} fill="currentColor" /></button>}
           </div>
+        </div>
         </div>
       </div>
     </div>

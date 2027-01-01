@@ -23,7 +23,8 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Share with a friend:** password-protected guest mode with commands turned off, ready to put behind a tunnel
 - **Sandboxed file tools:** they only touch one workspace folder, and there is **no delete tool**
 - **Thinking control** (Default / Fast / Balanced / Deep) for reasoning models that support it
-- **Light and dark mode**, and a layout that works on a phone
+- **Five colour themes** (Aurora, Ember, Nebula, Rose, Mono), each in light and dark, with an orb that swirls while the model works. Turn the movement off under **Settings → Moving effects**
+- A layout that **works on a phone**
 - **Tiny backend:** one Python file using only the standard library, plus a React + Tailwind UI
 
 ## Quick start
@@ -143,6 +144,8 @@ A quick tunnel's address changes every time it starts. [Tailscale](https://tails
 python3 app.py --backend http://127.0.0.1:11434/v1   # backend on :8765
 cd web && npm install && npm run dev                  # UI with hot reload on :5173 (proxies /api)
 ```
+
+A colour theme is one line in `web/src/index.css` (two hues, a strength and a grey tint) plus its name in `LOOKS` in `web/src/settings.jsx`. The headline font is [Chakra Petch](https://github.com/m4rc1e/Chakra-Petch) (SIL Open Font License), bundled with the app.
 
 ```
 app.py          backend: tool loop, file and command tools, approvals, guest/password mode, streaming proxy, serves web/dist

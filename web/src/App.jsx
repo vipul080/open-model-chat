@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowDown, Check, ChevronDown, Cpu, Download, FileText, FolderOpen, HardDrive, MoreHorizontal, NotebookPen, PanelLeft, Pencil, Sparkles, SquarePen, Trash2, Upload } from "lucide-react";
+import { AlertTriangle, ArrowDown, Box, Check, ChevronDown, Cpu, Download, FileText, FolderOpen, FolderSearch, Globe, HardDrive, Lightbulb, MoreHorizontal, NotebookPen, PanelLeft, Pencil, SquarePen, Trash2, Upload } from "lucide-react";
 import { S, addChat, again, boot, branch, chatOf, decide, edit, newChat, newId, openChat, removeChat, rename, send, session, setPrefs, showVersion, steer, stop, toast, undo, useStore } from "./store.js";
 import * as db from "./db.js";
 import { grouped } from "./history.js";
@@ -9,13 +9,14 @@ import { Composer } from "./composer.jsx";
 import { SearchBox, Sidebar } from "./sidebar.jsx";
 import { SettingsBox } from "./settings.jsx";
 import { Panel } from "./panel.jsx";
+import { Orb } from "./orb.jsx";
 import { Menu, MenuItem, Toasts, keyName, modKey } from "./ui.jsx";
 
 const SUGGESTIONS = [
-  ["Build a web page", "Create a folder called website with an index.html for a small coffee shop"],
-  ["Make a Blender script", "Write a Blender Python script that builds a simple spaceship, and save it as spaceship.py"],
-  ["Look through my files", "What files are in the workspace?"],
-  ["Explain something", "Explain how mixture-of-experts models work, briefly"],
+  [Globe, "Build a web page", "Create a folder called website with an index.html for a small coffee shop"],
+  [Box, "Make a Blender script", "Write a Blender Python script that builds a simple spaceship, and save it as spaceship.py"],
+  [FolderSearch, "Look through my files", "What files are in the workspace?"],
+  [Lightbulb, "Explain something", "Explain how mixture-of-experts models work, briefly"],
 ];
 const INLINE_MAX = 100 * 1024; // with tools off, small text files are pasted into the message
 const xhrs = {};
@@ -58,6 +59,7 @@ function Main({ s }) {
     set(); dark.addEventListener("change", set);
     return () => dark.removeEventListener("change", set);
   }, [prefs.theme]);
+  useEffect(() => { const d = document.documentElement; d.dataset.look = prefs.look; d.toggleAttribute("data-still", !prefs.motion); }, [prefs.look, prefs.motion]);
   const asking = !!s.live?.approval;
   useEffect(() => { document.title = (asking ? "Needs you: " : s.busy ? "… " : "") + (chat?.title || "Open Model Chat"); }, [chat?.title, s.busy, asking]);
 
@@ -150,18 +152,19 @@ function Main({ s }) {
       onDragOver={(e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); setDrag(true); } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrag(false); }}
       onDrop={(e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); } }}>
+      <div className={`sky ${empty ? "sky-on" : ""}`}><div className="aurora" /><div className="stars" /><div className="horizon" /></div>
       {drag && (
-        <div className="pointer-events-none absolute inset-0 z-50 grid place-items-center bg-indigo-500/10 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-indigo-400 bg-white/90 px-10 py-8 text-indigo-700 shadow-xl dark:bg-zinc-900/90 dark:text-indigo-300"><Upload size={28} /><div className="text-sm font-semibold">Drop files to attach</div></div>
+        <div className="pointer-events-none absolute inset-0 z-50 grid place-items-center bg-accent-500/10 backdrop-blur-sm">
+          <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-accent-400 bg-white/90 px-10 py-8 text-accent-700 shadow-xl dark:bg-zinc-900/90 dark:text-accent-300"><Upload size={28} /><div className="text-sm font-semibold">Drop files to attach</div></div>
         </div>
       )}
       {phoneList && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setPhoneList(false)} />}
-      <div className={`${phoneList ? "fixed inset-y-0 left-0 z-40 block" : "hidden"} ${prefs.sidebar ? "md:static md:block" : "md:hidden"}`}>
+      <div className={`${phoneList ? "fixed inset-y-0 left-0 z-40 block" : "hidden"} ${prefs.sidebar ? "md:relative md:z-20 md:block" : "md:hidden"}`}>
         <Sidebar chats={chats} active={s.id} info={info} onClose={toggleList} onSearch={() => { setPhoneList(false); setBox("search"); }} onSettings={() => { setPhoneList(false); setBox("settings"); }}
           onImport={importFiles} after={() => { setPhoneList(false); taRef.current?.focus(); }} />
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         <header className="flex items-center gap-1.5 px-3 py-2">
           <button onClick={toggleList} aria-label="Show or hide the chat list" title={`Chat list (${keyName("B")})`} className={`${icon} ${prefs.sidebar ? "md:hidden" : ""}`}><PanelLeft size={18} /></button>
           <button onClick={() => newChat()} aria-label="New chat" title={`New chat (${keyName("O", true)})`} className={`${icon} ${prefs.sidebar ? "md:hidden" : ""}`}><SquarePen size={17} /></button>
@@ -214,23 +217,25 @@ function Main({ s }) {
   );
 }
 
+const hello = (h = new Date().getHours()) => (h < 5 ? "Up late?" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening");
 const Banner = ({ children }) => <div role="status" className="mx-auto mb-1 flex w-[calc(100%-2rem)] max-w-3xl items-center gap-2 rounded-xl bg-amber-50 px-3.5 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"><AlertTriangle size={14} className="shrink-0" /> <span>{children}</span></div>;
 
 function Empty({ onPick, info, tools }) {
   const place = info.shared ? "your shared folder" : (info.workspace || "the workspace").replace(/^\/Users\/[^/]+/, "~");
   return (
-    <div className="flex flex-col items-center pt-[14vh] text-center">
-      <div className="mb-5 grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-lg shadow-indigo-500/25"><Sparkles size={26} /></div>
-      <h1 className="text-2xl font-semibold tracking-tight">What can I help with?</h1>
+    <div className="flex flex-col items-center pt-[8vh] text-center">
+      <Orb size={104} className="orb-calm mb-7" />
+      <h1 className="font-display text-[2rem] font-semibold leading-tight">{hello()}</h1>
       <p className="mt-2 max-w-md text-sm text-zinc-500">
         {!tools ? "I can talk, but not touch files, because Tools are off." : info.full_access ? <>I can work with files anywhere on this Mac. New files go in <span className="font-mono">{place}</span>.</>
-          : <>I can make and edit files{info.commands !== false ? " and run commands" : ""} in <span className="font-mono text-zinc-700 dark:text-zinc-300">{place}</span>.</>}
+          : <>I can make and edit files{info.commands !== false ? " and run commands" : ""} in <span className="break-all font-mono text-[13px] text-zinc-700 dark:text-zinc-300">{place}</span>.</>}
       </p>
       {info.model_ready === false && <p className="mt-4 max-w-md rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Can't reach a model server{info.backend ? <> at <span className="font-mono">{info.backend}</span></> : ""}. Start Ollama, LM Studio, llama.cpp or another compatible server.</p>}
       <div className="mt-8 grid w-full max-w-xl gap-2 sm:grid-cols-2">
-        {SUGGESTIONS.map(([t, q]) => (
-          <button key={t} onClick={() => onPick(q)} className="rounded-xl border border-zinc-200 bg-white px-4 py-3 text-left hover:border-indigo-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-700">
-            <span className="block text-sm font-medium">{t}</span><span className="mt-0.5 line-clamp-2 block text-xs text-zinc-500">{q}</span>
+        {SUGGESTIONS.map(([Icon, t, q]) => (
+          <button key={t} onClick={() => onPick(q)} className="group flex items-start gap-3 rounded-2xl border border-zinc-200 bg-white/80 px-4 py-3.5 backdrop-blur-sm text-left transition hover:-translate-y-0.5 hover:border-accent-400 hover:shadow-lg hover:shadow-accent-500/10 dark:border-zinc-800 dark:bg-zinc-900/75 dark:hover:border-accent-500">
+            <Icon size={18} className="mt-0.5 shrink-0 text-accent-600 transition group-hover:scale-110 dark:text-accent-400" />
+            <span><span className="block text-sm font-medium">{t}</span><span className="mt-0.5 line-clamp-2 block text-xs text-zinc-500 dark:text-zinc-400">{q}</span></span>
           </button>
         ))}
       </div>

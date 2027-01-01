@@ -15,7 +15,7 @@ let version = 0, timer = null;
 export const S = {
   ready: false, chats: [], active: "", sessions: new Map(), toasts: [],
   info: { workspace: "", models: [], model_ready: null },
-  prefs: { effort: "default", model: "", tools: true, autoRun: false, theme: "system", instructions: "", temperature: null,
+  prefs: { effort: "default", model: "", tools: true, autoRun: false, theme: "system", look: "aurora", motion: true, instructions: "", temperature: null,
     enterSends: true, notify: false, sidebar: true, prompts: [], ...read(PREFS, {}) },
 };
 function changed() { clearTimeout(timer); timer = null; version++; listeners.forEach((f) => f()); }

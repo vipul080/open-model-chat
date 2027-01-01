@@ -75,7 +75,7 @@ function FileList({ path, go, stamp }) {
         const Icon = f.dir ? Folder : IMG.test(f.name) ? ImageIcon : VID.test(f.name) ? Film : AUD.test(f.name) ? Music : /\.(txt|md|py|js|jsx|ts|tsx|html|css|json|csv)$/i.test(f.name) ? FileText : File;
         return (
           <button key={f.path} onClick={() => go(f)} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-zinc-200/60 dark:hover:bg-zinc-800">
-            <Icon size={15} className={`shrink-0 ${f.dir ? "text-indigo-500" : "text-zinc-400"}`} /><span className="min-w-0 flex-1 truncate">{f.name}</span>
+            <Icon size={15} className={`shrink-0 ${f.dir ? "text-accent-500" : "text-zinc-400"}`} /><span className="min-w-0 flex-1 truncate">{f.name}</span>
             {!f.dir && <span className="shrink-0 text-xs text-zinc-500">{fmtSize(f.size)}</span>}
           </button>);
       })}

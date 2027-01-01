@@ -1,9 +1,10 @@
 import React, { memo, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, GitBranch, ListTree, MoveRight,
-  NotebookPen, Pencil, Redo2, RefreshCw, ScrollText, Search, Sparkles, Square, Terminal, Undo2, Wrench, X,
+  NotebookPen, Pencil, Redo2, RefreshCw, ScrollText, Search, Square, Terminal, Undo2, Wrench, X,
 } from "lucide-react";
 import { CopyText, LiveMarkdown, Markdown } from "./markdown.jsx";
+import { Orb } from "./orb.jsx";
 import { byFile, shown, splitThink } from "./history.js";
 
 export const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
@@ -56,7 +57,7 @@ export const Message = memo(function Message({ m, i, busy, last, startEdit, on }
             <div className="-ml-2 mt-1.5 flex flex-wrap items-center gap-0.5">
               {text && <CopyText text={text} className={ACT} />}
               {last && <button onClick={() => on.again(i)} disabled={busy} title="Answer again. This answer is kept as another version." className={ACT}><RefreshCw size={13} /> Try again</button>}
-              <span className="px-2 text-xs text-zinc-400 dark:text-zinc-500">
+              <span className="px-2 text-xs text-zinc-500">
                 {m._stopped ? "Stopped" : u?.completion_tokens ? `${u.tps ? `${Math.round(u.tps)} tokens/s · ` : ""}${u.completion_tokens.toLocaleString()} tokens` : ""}
               </span>
               {text && !m.tool_calls?.length && <button onClick={() => on.branch(i)} disabled={busy} title="Continue from here in a new chat" className={`${ACT} ${last ? "" : "opacity-0 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"}`}><GitBranch size={13} /> Branch</button>}
@@ -78,31 +79,31 @@ function UserMessage({ m, i, busy, startEdit, on }) {
   const save = () => { if (draft.trim()) { on.edit(i, draft); setDraft(null); } };
   const br = m._br;
   return (
-    <div className="group flex justify-end">
+    <div className="rise group flex justify-end">
       <div className={`flex max-w-[85%] flex-col items-end gap-1 ${editing ? "w-full" : ""}`}>
         {m._files?.length > 0 && (
           <div className="flex flex-wrap justify-end gap-1.5">
             {m._files.map((f) => (
               <button key={f.path} title={f.path} onClick={() => on.open(f.path)}
-                className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:border-indigo-300 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-                <FileText size={12} className="text-indigo-500" /> {f.name} <span className="text-zinc-400">{fmtSize(f.size)}</span>
+                className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:border-accent-300 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+                <FileText size={12} className="text-accent-500" /> {f.name} <span className="text-zinc-400">{fmtSize(f.size)}</span>
               </button>
             ))}
           </div>
         )}
         {editing ? (
-          <div className="w-full rounded-2xl border border-indigo-300 bg-white p-2 dark:border-indigo-800 dark:bg-zinc-900">
+          <div className="w-full rounded-2xl border border-accent-300 bg-white p-2 dark:border-accent-800 dark:bg-zinc-900">
             <textarea ref={box} autoFocus value={draft} aria-label="Edit your message" onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); cancel(); } if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); save(); } }}
               className="w-full resize-none bg-transparent px-2 py-1 text-[15px] outline-none" />
             <div className="flex items-center justify-end gap-2 pt-1">
               <span className="mr-auto pl-2 text-xs text-zinc-500">The old version is kept.</span>
               <button onClick={cancel} className={ACT}>Cancel</button>
-              <button onClick={save} disabled={busy || !draft.trim()} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40">Send</button>
+              <button onClick={save} disabled={busy || !draft.trim()} className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-700 disabled:opacity-40">Send</button>
             </div>
           </div>
         ) : (
-          <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-indigo-600 px-4 py-2.5 text-[15px] text-white shadow-sm [overflow-wrap:anywhere]"><Long text={shown(m)} max={6000} /></div>
+          <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-accent-200 bg-accent-100 px-4 py-2.5 text-[15px] text-accent-950 dark:border-accent-800/70 dark:bg-accent-950/80 dark:text-accent-50 [overflow-wrap:anywhere]"><Long text={shown(m)} max={6000} /></div>
         )}
         {!editing && (
           <div className="flex items-center">
@@ -133,7 +134,7 @@ export const StepGroup = memo(function StepGroup({ items, running, on }) {
       <div className="pl-11">
         <button onClick={() => setOpen(!open)} aria-expanded={open}
           className="flex w-full items-center gap-2.5 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-left text-sm hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/50">
-          <span className="grid h-6 w-6 place-items-center rounded-md bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400"><Wrench size={14} /></span>
+          <span className="grid h-6 w-6 place-items-center rounded-md bg-accent-50 text-accent-600 dark:bg-accent-950/50 dark:text-accent-400"><Wrench size={14} /></span>
           <span className="font-medium">{running ? "Working" : "Worked"}: {tools.length} steps</span>
           {failed > 0 && <span className="text-xs text-rose-500">{failed} failed</span>}
           <span className="flex-1" /><span className="text-xs text-zinc-500">{open ? "Hide" : "Show all"}</span>
@@ -160,7 +161,7 @@ function Diff({ text }) {
   );
 }
 
-const UNDO = "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 disabled:opacity-40 dark:text-indigo-400 dark:hover:bg-indigo-950/50";
+const UNDO = "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-accent-600 hover:bg-accent-50 disabled:opacity-40 dark:text-accent-400 dark:hover:bg-accent-950/50";
 // What a reply did to your files, with a way back.
 export const Changes = memo(function Changes({ items, busy, on }) {
   const [open, setOpen] = useState("");
@@ -172,7 +173,7 @@ export const Changes = memo(function Changes({ items, busy, on }) {
     return <button onClick={() => on.undo(what, undone)} disabled={busy} className={UNDO}>{undone ? <Redo2 size={13} /> : <Undo2 size={13} />} {undone ? "Redo" : "Undo"}{all && files.length > 1 ? " all" : ""}</button>;
   };
   return (
-    <section aria-label="Files changed by this reply" className="pl-11">
+    <section aria-label="Files changed by this reply" className="rise pl-11">
       <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white text-sm dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex items-center gap-2.5 px-3 py-2">
           <FileDiff size={15} className="shrink-0 text-zinc-500" />
@@ -215,12 +216,10 @@ export function LiveTurn({ live, since, onDecide, onPreview }) {
     <div className="flex flex-col gap-2">
       {reasoning && <Reasoning text={reasoning} open={!writing} live={!writing} />}
       {writing ? (
-        <div className="flex gap-3"><Avatar /><div className="prose-chat cursor-blink min-w-0 flex-1 pt-1 text-[15px]"><LiveMarkdown text={body} onPreview={onPreview} /></div></div>
+        <div className="flex gap-3"><Avatar live /><div className="prose-chat cursor-blink min-w-0 flex-1 pt-1 text-[15px]"><LiveMarkdown text={body} onPreview={onPreview} /></div></div>
       ) : (
-        <div role="status" className="flex items-center gap-2.5 pl-11 text-sm text-zinc-500">
-          <span className="flex gap-1">
-            {[0, 150, 300].map((d) => <span key={d} className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 motion-reduce:animate-none" style={{ animationDelay: `${d}ms` }} />)}
-          </span>
+        <div role="status" className="flex items-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
+          <Avatar live />
           {(live.status || (reasoning ? "Thinking" : "Reading your message")).replace(/…$/, "")} · {sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`}
         </div>
       )}
@@ -239,7 +238,7 @@ function ApprovalCard({ ev, onDecide }) {
         </div>
         <pre className="mx-3 my-2.5 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-zinc-900 px-3 py-2 font-mono text-[13px] text-zinc-100">$ {a.command}</pre>
         <div className="flex flex-wrap items-center gap-2 border-t border-amber-200/70 px-3 py-2.5 dark:border-amber-900/50">
-          <button onClick={() => onDecide(true)} className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500">Allow</button>
+          <button onClick={() => onDecide(true)} className="rounded-lg bg-accent-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-accent-700">Allow</button>
           <button onClick={() => onDecide(false)} className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800">Deny</button>
           <button onClick={() => onDecide(true, true)} title="Allow this one, and run later commands without asking" className="rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:bg-zinc-800">Turn on Turbo</button>
           <span className="ml-auto text-[11px] text-amber-800/80 dark:text-amber-400/80">Runs on your computer with your permissions</span>
@@ -249,8 +248,8 @@ function ApprovalCard({ ev, onDecide }) {
   );
 }
 
-export function Avatar() {
-  return <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white"><Sparkles size={15} /></div>;
+export function Avatar({ live }) {
+  return <Orb size={30} live={live} className="mt-0.5" />;
 }
 
 function Reasoning({ text, open: initial = false, live }) {
@@ -289,7 +288,7 @@ function ToolCard({ m, onOpen }) {
             {ok ? <Check size={14} className="shrink-0 text-emerald-500" /> : <X size={14} className="shrink-0 text-rose-500" />}
             <ChevronRight size={14} className={`shrink-0 text-zinc-400 transition ${open ? "rotate-90" : ""}`} />
           </button>
-          {file && <button onClick={() => onOpen(file)} className="mr-2 shrink-0 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/50">Open</button>}
+          {file && <button onClick={() => onOpen(file)} className="mr-2 shrink-0 rounded-md px-2 py-1 text-xs font-medium text-accent-600 hover:bg-accent-50 dark:text-accent-400 dark:hover:bg-accent-950/50">Open</button>}
         </div>
         {open && (m._change?.diff && !m._change.created ? <Diff text={m._change.diff} /> : m._name === "edit_file" && ok
           ? <pre className="max-h-96 overflow-auto border-t border-zinc-100 bg-zinc-50 py-2 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950">
