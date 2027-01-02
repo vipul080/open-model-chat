@@ -211,7 +211,10 @@ try:
         i = switch("Tiny")
         check("starts a model", i.get("choice") == "Tiny-Q4_K_M/Tiny-Q4_K_M.gguf" and i["model_ready"] and i["models"] == ["Tiny"], i)
         check("knows its context", (i.get("context") or 0) >= 4096, i)
-        out = chat("hi", tools=False)
+        for _ in range(5):  # this model writes nonsense, and now and then its first word is the end of the reply
+            out = chat("hi", tools=False)
+            if any(e["type"] in ("content", "error") for e in out):
+                break
         check("answers", any(e["type"] == "content" for e in out) and not any(e["type"] == "error" for e in out), out[-3:])
         where = json.loads(json.dumps(call("/api/info")))["backend"]
         try:
