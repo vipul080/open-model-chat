@@ -324,6 +324,7 @@ export async function switchModel(c) {
     clearTimeout(pollTimer); pollTimer = setTimeout(poll, 800);
   } catch { toast("Can't reach the app."); }
 }
+export const checkNow = () => poll();
 async function poll() {
   try {
     S.info = await (await fetch("/api/info")).json();
@@ -334,7 +335,7 @@ async function poll() {
   } catch { S.info = { ...S.info, model_ready: null }; }
   changed();
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(poll, S.info.starting ? 1000 : S.info.model_ready ? 20000 : 3000);
+  pollTimer = setTimeout(poll, S.info.starting ? 1000 : S.info.model_ready && (S.info.models?.length || !S.info.servers) ? 20000 : 3000);
 }
 // Earlier versions kept one chat in localStorage. Copy it over; again if a page left open in the old version added to it.
 async function moveOldChat(id) {

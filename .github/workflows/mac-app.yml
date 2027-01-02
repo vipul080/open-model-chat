@@ -1,0 +1,60 @@
+# Builds the Mac app and, for a tag such as v3.2.0, puts it on the Releases page.
+name: Mac app
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./web/package.json").version')"
+      - name: Build the page
+        run: cd web && npm ci --no-audit --no-fund && npm run build
+      - name: Build the app
+        run: mac/build.sh --with-python && mv mac/build/*/Open-Model-Chat.dmg .
+      - name: Install it from the disk image and try it
+        run: mac/try-dmg.sh Open-Model-Chat.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Open-Model-Chat
+          path: |
+            Open-Model-Chat.dmg
+            mac/try-dmg.sh
+          if-no-files-found: error
+  intel:
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Open-Model-Chat
+      - name: Install it from the disk image and try it
+        run: bash mac/try-dmg.sh Open-Model-Chat.dmg
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [build, intel]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Open-Model-Chat
+          path: built
+      - name: Put it on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" built/Open-Model-Chat.dmg --verify-tag --title "Open Model Chat ${GITHUB_REF_NAME#v}" --notes-file mac/release-notes.md

@@ -10,6 +10,7 @@ import { SearchBox, Sidebar } from "./sidebar.jsx";
 import { SettingsBox } from "./settings.jsx";
 import { ModelsBox } from "./models.jsx";
 import { GitHubBox } from "./github.jsx";
+import { ServerPicker } from "./servers.jsx";
 import { Panel } from "./panel.jsx";
 import { Orb } from "./orb.jsx";
 import { VoiceMode } from "./voicemode.jsx";
@@ -256,7 +257,13 @@ function Empty({ onPick, info, tools }) {
         {!tools ? "I can talk, but not touch files, because Tools are off." : info.full_access ? <>I can work with files anywhere on this Mac. New files go in <span className="font-mono">{place}</span>.</>
           : <>I can make and edit files{info.commands !== false ? " and run commands" : ""} in <span className="break-all font-mono text-[13px] text-zinc-700 dark:text-zinc-300">{place}</span>.</>}
       </p>
-      {info.model_ready === false && !info.starting && <p className="mt-4 max-w-md rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Can't reach a model server{info.backend ? <> at <span className="font-mono">{info.backend}</span></> : ""}. Start Ollama, LM Studio, llama.cpp or another compatible server.</p>}
+      {info.servers && !info.starting && (info.model_ready === false || (info.model_ready && !info.models?.length)) && (
+        <section aria-label="Connect a model" className="mt-5 w-full max-w-lg rounded-2xl border border-zinc-200 bg-white/80 p-5 text-left dark:border-zinc-800 dark:bg-zinc-900/80">
+          <h2 className="mb-1 font-display text-base font-semibold">Connect a model to start</h2>
+          <p className="mb-3 text-xs text-zinc-500">The model runs in a separate free program on your computer. Once one is open, it shows up here by itself.</p>
+          <ServerPicker start />
+        </section>)}
+      {!info.servers && info.model_ready === false && !info.starting && <p className="mt-4 max-w-md rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Can't reach a model server{info.backend ? <> at <span className="font-mono">{info.backend}</span></> : ""}. Start Ollama, LM Studio, llama.cpp or another compatible server.</p>}
       <div className="mt-8 grid w-full max-w-xl gap-2 sm:grid-cols-2">
         {SUGGESTIONS.map(([Icon, t, q]) => (
           <button key={t} onClick={() => onPick(q)} className="group flex items-start gap-3 rounded-2xl border border-zinc-200 bg-white/80 px-4 py-3.5 backdrop-blur-sm text-left transition hover:-translate-y-0.5 hover:border-accent-400 hover:shadow-lg hover:shadow-accent-500/10 dark:border-zinc-800 dark:bg-zinc-900/75 dark:hover:border-accent-500">

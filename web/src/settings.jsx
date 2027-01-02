@@ -3,6 +3,7 @@ import { Download, Plus, Trash2, X } from "lucide-react";
 import { S, removeAll, setPrefs, toast, useStore } from "./store.js";
 import { Orb } from "./orb.jsx";
 import { VoiceSettings } from "./voicemode.jsx";
+import { ServerPicker } from "./servers.jsx";
 import { Toasts, keyName } from "./ui.jsx";
 
 const field = "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-accent-400 dark:border-zinc-700 dark:bg-zinc-950";
@@ -59,6 +60,7 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
             <Switch title="Enter sends the message" hint={prefs.enterSends ? "Shift+Enter starts a new line" : `Enter starts a new line, ${keyName("Enter")} sends`} on={prefs.enterSends} set={(v) => setPrefs({ enterSends: v })} />
             {typeof Notification !== "undefined" && <Switch title="Notify me when a reply is ready" hint="Or when the model needs your OK, while you're in another window" on={prefs.notify && Notification.permission === "granted"} set={notify} />}
           </Section>
+          {info.servers && <Section title="Where the model runs"><ServerPicker /></Section>}
           <Section title="How the model answers">
             <label className="block text-sm" htmlFor="own">Your instructions</label>
             <p className="mb-1.5 text-xs text-zinc-500">Added to every chat, for example what you work on or how you like answers.</p>

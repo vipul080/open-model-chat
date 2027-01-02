@@ -116,7 +116,7 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
           )}
           <textarea ref={taRef} rows={1} value={draft} autoFocus aria-label="Message" onChange={(e) => { setDraft(e.target.value); setCaret(e.target.selectionStart); }} onSelect={(e) => setCaret(e.target.selectionStart)} onKeyDown={key}
             onPaste={(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); onAddFiles(e.clipboardData.files); } }}
-            placeholder={v.dictating ? (v.state === "starting" ? "Starting the microphone" : v.state === "writing" ? "Writing that down" : "Listening. Say something") : busy ? "Add to this while it works" : prefs.model ? `Message ${modelName()}` : "Message"}
+            placeholder={v.dictating ? (v.state === "starting" ? "Starting the microphone" : v.state === "writing" ? "Writing that down" : "Listening. Say something") : busy ? "Add to this while it works" : prefs.model && info.models?.length ? `Message ${modelName()}` : "Message"}
             className="block w-full resize-none bg-transparent px-2 py-1.5 text-[15px] outline-none placeholder:text-zinc-500" />
           <div className="mt-1 flex items-center gap-1">
             <input ref={pickRef} type="file" multiple hidden onChange={(e) => { onAddFiles(e.target.files); e.target.value = ""; }} />

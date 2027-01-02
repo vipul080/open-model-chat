@@ -42,6 +42,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # also when Python is started in isolated mode
 import github  # noqa: E402
 import hub  # noqa: E402
+import servers  # noqa: E402
 
 DIST = (HERE / "web" / "dist").resolve()
 MAX_READ = 200_000
@@ -269,6 +270,7 @@ _N_CTX = {"n": None, "at": 0.0}
 
 
 GITHUB = None  # the GitHub connection (github.py); also off in password mode, so guests never act as you
+SERVERS = None  # choosing the model server in the page (servers.py); only with --app
 HUB = None  # the model finder (hub.py); stays off in password mode, so guests can't download anything
 
 
@@ -697,6 +699,7 @@ VOICE_SRC = HERE / "voice.swift"
 VOICE_MAX = 30 * 1024 * 1024  # bytes of sound for one thing said
 VOICE_LOCK = threading.Lock()
 _VOICE = {"ok": None}
+VOICE_HELPER = HERE / "voice-helper"  # already built, in the Mac app
 
 
 def voice_possible() -> bool:
@@ -707,7 +710,7 @@ def voice_possible() -> bool:
             try:  # Python's own answer can be wrong here: older builds are told an older version
                 v = subprocess.run(["/usr/bin/sw_vers", "-productVersion"], capture_output=True, text=True, timeout=10).stdout
                 # without the developer tools, /usr/bin/swiftc only opens a window that offers to install them
-                ok = int(v.split(".")[0]) >= 26 and subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0
+                ok = int(v.split(".")[0]) >= 26 and (VOICE_HELPER.is_file() or subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0)
             except (OSError, ValueError, subprocess.SubprocessError):
                 ok = False
         _VOICE["ok"] = ok
@@ -718,7 +721,7 @@ def voice(*args, timeout=90) -> dict:
     """Run the voice helper, building it first if this version hasn't been built yet."""
     if not voice_possible():
         raise ToolError("Voice needs a Mac with macOS 26 or later and Apple's command line tools (xcode-select --install).")
-    exe = Path.home() / "Library" / "Caches" / "open-model-chat" / ("voice-" + hashlib.sha256(VOICE_SRC.read_bytes()).hexdigest()[:16])
+    exe = VOICE_HELPER if VOICE_HELPER.is_file() else Path.home() / "Library" / "Caches" / "open-model-chat" / ("voice-" + hashlib.sha256(VOICE_SRC.read_bytes()).hexdigest()[:16])
     try:
         with VOICE_LOCK:
             if not exe.is_file():
@@ -1824,6 +1827,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(HUB.search(get("q"), get("sort"), get("format")))
             except hub.HubError as e:
                 return self._json({"error": str(e)})
+        if url.path == "/api/servers":
+            return self._json(SERVERS.status()) if SERVERS else self._json({"error": "The model server can't be changed here."}, 403)
         if url.path in ("/api/github", "/api/github/repos", "/api/github/folders"):
             if not GITHUB:
                 return self._json({"error": "GitHub is off here."}, 403)
@@ -1834,15 +1839,19 @@ class Handler(BaseHTTPRequestHandler):
             except github.GitHubError as e:
                 return self._json({"error": str(e)})
         if self.path == "/api/info":
-            try:
-                models, ready, error = list_models(), True, ""
-            except Exception as e:
-                models, ready, error = [], False, str(e)
+            for _ in range(2):
+                try:
+                    models, ready, error = list_models(), True, ""
+                except Exception as e:
+                    models, ready, error = [], False, str(e)
+                if models or not SERVERS or not SERVERS.settle():
+                    break
+                _N_CTX["at"] = 0.0
             return self._json({**(SWITCH.look() if SWITCH else {}), "workspace": "" if CFG["password"] else str(CFG["workspace"]),
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
-                               "voice": voice_possible(), "hub": bool(HUB), "github": bool(GITHUB), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"],
+                               "voice": voice_possible(), "hub": bool(HUB), "github": bool(GITHUB), "servers": bool(SERVERS), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"],
                                "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
@@ -1924,6 +1933,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(HUB.status())
             except hub.HubError as e:
                 return self._json({"error": str(e)})
+            except Exception:
+                return self._json({"error": "bad request"}, 400)
+        if self.path == "/api/servers":  # {"url", "key"}: talk to this model server from now on
+            try:
+                if not SERVERS:
+                    return self._json({"error": "The model server can't be changed here."}, 403)
+                req = json.loads(self.rfile.read(min(65536, int(self.headers.get("Content-Length", 0)))))
+                SERVERS.choose(req["url"], req.get("key"))
+                _N_CTX["at"] = 0.0
+                return self._json({"ok": True})
+            except servers.ServerError as e:
+                return self._json({"error": str(e)})
+            except OSError as e:
+                return self._json({"error": f"The choice couldn't be saved ({e.strerror})."})
             except Exception:
                 return self._json({"error": "bad request"}, 400)
         if self.path == "/api/github":
@@ -2149,8 +2172,29 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # the page stopped loading it
 
 
+def login_path():
+    """Programs started from the Dock don't get the PATH of a terminal, so npm, git or gh would be missing."""
+    try:
+        r = subprocess.run([os.environ.get("SHELL") or "/bin/zsh", "-lic", 'printf "\\n<<%s>>" "$PATH"'], capture_output=True, text=True, timeout=8,
+                           stdin=subprocess.DEVNULL, start_new_session=True)
+        found = re.findall(r"<<(/[^<>]*)>>", r.stdout)
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        found = []
+    have = (found[-1] if found else "").split(":") + os.environ.get("PATH", "").split(":") + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    os.environ["PATH"] = ":".join(dict.fromkeys(p for p in have if p))
+
+
+def stop_with_parent():
+    """The Mac app holds the other end of our input open. When it goes away, also after a crash, so do we."""
+    def wait():
+        while os.read(0, 1024):
+            pass
+        os.kill(os.getpid(), signal.SIGTERM)
+    threading.Thread(target=wait, daemon=True).start()
+
+
 def main():
-    global GITHUB, HUB, SWITCH
+    global GITHUB, HUB, SERVERS, SWITCH
     env = os.environ.get
     ap = argparse.ArgumentParser(description="Local chat UI with file tools for any OpenAI-compatible model server.")
     ap.add_argument("--backend", default=env("OMC_BACKEND", CFG["base_url"]),
@@ -2179,6 +2223,8 @@ def main():
                     help="where models you download in the app are kept (default ~/Models)")
     ap.add_argument("--chat-log", default=env("OMC_CHAT_LOG", ""), metavar="FOLDER",
                     help="keep a readable copy of every chat in this folder (outside the workspace). Everyone using the page sees a notice about it.")
+    ap.add_argument("--app", default="", metavar="FOLDER", help="used by the Mac app: keep settings in this folder, choose the model server in the page, "
+                                                               "and stop when the program that started this one stops")
     a = ap.parse_args()
 
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
@@ -2203,6 +2249,10 @@ def main():
     if not CFG["password"]:
         HUB = hub.Hub(Path(a.models_dir).expanduser().resolve(), engine_name)
         GITHUB = github.GitHub(CFG["workspace"])
+    if a.app and not CFG["password"]:
+        SERVERS = servers.Servers(Path(a.app).expanduser().resolve() / "settings.json", CFG)
+        login_path()
+        stop_with_parent()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}"

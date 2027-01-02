@@ -4,6 +4,18 @@ A clean, local chat app for **any open-source model**, with tools that let the m
 
 It works with any server that speaks the OpenAI chat API, so you can use it with whatever you already run: Ollama, LM Studio, llama.cpp, MLX, vLLM, LookAtMyQuant and others. Everything stays on your machine.
 
+## Download for Mac
+
+**[Download Open Model Chat](https://github.com/vipul080/open-model-chat/releases/latest/download/Open-Model-Chat.dmg)** (macOS 12 or later, Apple Silicon and Intel). Nothing else to install: no Terminal, Python or Node.
+
+1. Open the file and drag **Open Model Chat** to **Applications**.
+2. Open it. The first time, macOS says it can't check the app, because it isn't signed with a paid Apple developer account. Close that message, go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**. You only do this once.
+3. Connect a model. The model itself runs in a free program such as [Ollama](https://ollama.com/download) or [LM Studio](https://lmstudio.ai). Open one, get a model in it, and the app finds it by itself. Any other server can be entered under **Settings → Where the model runs**.
+
+The app is built from this code [by GitHub](.github/workflows/mac-app.yml), not on someone's own computer. On Windows or Linux, or to change the code, see [Quick start](#quick-start).
+
+## What it does
+
 - **Chat history:** every chat is saved, with search inside chats, pinning, renaming and undo for deletes
 - **Replies keep going** when you refresh, close the page or open another chat, and are there when you come back
 - **See and undo file changes:** after each reply, a list of the files it changed, line by line, with Undo and Redo for one file or all of them
@@ -31,9 +43,11 @@ It works with any server that speaks the OpenAI chat API, so you can use it with
 - **Thinking control** (Default / Fast / Balanced / Deep) for reasoning models that support it
 - **Five colour themes** (Aurora, Ember, Nebula, Rose, Mono), each in light and dark, with an orb that swirls while the model works. Turn the movement off under **Settings → Moving effects**
 - A layout that **works on a phone**
-- **Tiny backend:** three Python files using only the standard library, plus a React + Tailwind UI
+- **Tiny backend:** a few Python files using only the standard library, plus a React + Tailwind UI
 
 ## Quick start
+
+This is for running it from the code. On a Mac you can [download the app](#download-for-mac) instead.
 
 You need **Python 3.9+** and **Node 18+** (Node is only used to build the UI once).
 
@@ -185,6 +199,12 @@ Send them the link and the password (any username works). In password mode:
 A quick tunnel's address changes every time it starts. [Tailscale](https://tailscale.com) is an alternative if you both use it.
 
 **Chat log.** By default a guest's chats stay in their own browser. `--chat-log FOLDER` keeps a readable copy of new messages and answers in a folder on your computer, one file per chat. The page then always shows a notice saying that the owner can read the chats, and a page that hasn't shown the notice yet can't send messages until it is refreshed. The folder must be outside the workspace.
+
+## The Mac app
+
+`mac/App.swift` is a window around the same page. It starts `app.py` with the Python inside the app and stops it on quit. Closing the window keeps a running reply going; the Dock icon brings the window back. **File → Choose Workspace Folder…** picks the folder the model works in (`~/OpenModelChat-Workspace` at first). Settings are kept in `~/Library/Application Support/Open Model Chat`. The app keeps its own chats, separate from the browser's: move them with **Settings → Export all** and **Import chats**.
+
+`mac/build.sh` builds a copy to try out, and `"…/Open Model Chat.app/Contents/MacOS/Open Model Chat" --self-test` checks that it works. To publish a version, raise `version` in `web/package.json` and push a tag such as `v3.2.0`.
 
 ## Development
 

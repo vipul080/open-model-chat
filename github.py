@@ -16,6 +16,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -197,6 +198,15 @@ class GitHub:
         except ValueError:
             raise GitHubError("GitHub's answer couldn't be read. Try again.")
 
+    @staticmethod
+    def _need_git():
+        """On a Mac without Apple's tools, /usr/bin/git only opens a window that offers to install them."""
+        git = shutil.which("git")
+        if git == "/usr/bin/git" and sys.platform == "darwin" and subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True).returncode:
+            git = None
+        if not git:
+            raise GitHubError("Git isn't installed. On a Mac, open Terminal and run: xcode-select --install")
+
     def _git(self, folder, *args, data=None, timeout=60, ok=(0,), limit=None, on_proc=None, **env):
         gh = find_gh() or "gh"
         opts = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
@@ -376,6 +386,10 @@ class GitHub:
             folders = sorted((p for p in self.workspace.iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")), key=lambda p: p.name.lower())
         except OSError:
             return out
+        try:
+            self._need_git()
+        except GitHubError:
+            return out
         for p in folders[:300]:
             x = {"folder": p.name, "repo": "", "branch": "", "changes": 0, "ahead": 0, "behind": 0, "problem": ""}
             try:
@@ -458,6 +472,7 @@ class GitHub:
     def get(self, repo, on_proc=None) -> dict:
         """Copy a repository into the workspace, or bring the copy that is there up to date."""
         self.need()
+        self._need_git()
         repo = repo_name(repo)
         with self.lock:
             for p in sorted(self.workspace.iterdir()):
@@ -541,6 +556,7 @@ class GitHub:
 
     def plan_save(self, folder: Path, a: dict) -> Plan:
         me = self.need()
+        self._need_git()
         message = str(a.get("message") or "").strip()[:5000]
         if not message:
             raise GitHubError("message is required: say in a few words what changed.")
