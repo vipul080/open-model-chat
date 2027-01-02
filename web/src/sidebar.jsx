@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Download, FileText, Github, Loader2, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Trash2, Upload } from "lucide-react";
-import { S, newChat, openChat, patchChat, removeChat, rename } from "./store.js";
+import { Download, FileText, Github, Loader2, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Trash2, Upload, X } from "lucide-react";
+import { S, newChat, openChat, patchChat, removeChat, rename, setPrefs } from "./store.js";
 import * as db from "./db.js";
 import { findIn, shown, splitThink } from "./history.js";
 import { Orb } from "./orb.jsx";
 import { active as loading, refresh, useHub } from "./hub.js";
 import { keyName } from "./ui.jsx";
+import { DOWNLOADS, news } from "./news.js";
 
 const DAY = 86400000;
 function groupOf(t) {
@@ -50,6 +51,7 @@ export function Sidebar({ chats, active, info, onClose, onSearch, onSettings, on
       <div className="border-t border-zinc-200 p-2 dark:border-zinc-800">
         <input ref={pick} type="file" multiple accept=".json,application/json" className="hidden" aria-label="Chat files to import"
           onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; if (f.length) onImport(f); }} />
+        {news() && <div className="mb-1 flex items-center gap-1 rounded-lg bg-accent-500/10 pl-2.5 text-xs text-accent-800 dark:text-accent-200"><a href={DOWNLOADS} target="_blank" rel="noreferrer" className="flex-1 py-2 font-medium hover:underline">Version {news()} is out. Get it</a><button onClick={() => setPrefs({ skipped: news() })} aria-label="Hide this" title="Hide until the next version" className="rounded-lg p-2 hover:bg-accent-500/15"><X size={13} /></button></div>}
         <button onClick={() => pick.current?.click()} title="Open chats saved with Export" className={row}><Upload size={15} /> Import chats</button>
         {info.hub && <button onClick={onModels} title="Find models and download them" className={row}><Download size={15} /> Get models {size > 0 && <span className="ml-auto text-xs text-accent-600 dark:text-accent-400">{Math.floor((100 * got) / size)}%</span>}</button>}
         {info.github && <button onClick={onGitHub} title="Open your GitHub projects here, and save work back" className={row}><Github size={15} /> GitHub</button>}

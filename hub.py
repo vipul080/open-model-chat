@@ -106,7 +106,16 @@ def options(info):
             found.append({"key": "mlx", "label": bits[1] if bits else "MLX", "files": top, "folder": name})
     for o in found:
         o["size"] = sum(f["size"] for f in o["files"])
+        o["eyes"] = eyes_for(files, o["files"][0]["path"]) if o["key"] != "mlx" else None
     return sorted((o for o in found if o["size"]), key=lambda o: o["size"])
+
+
+def eyes_for(files, model):
+    """The file that lets this model see pictures, if its page has one. All kinds work the same; the smaller formats are as good."""
+    place = model.rpartition("/")[0]
+    fit = [f for f in files if "mmproj" in f["path"].lower() and f["path"].lower().endswith(".gguf") and f["path"].rpartition("/")[0] in (place, "") and 0 < f["size"] < 4 * GB]
+    best = [r"(?<![b\d])f16", r"bf16", r"q8", r"f32"]
+    return min(fit, key=lambda f: (next((i for i, b in enumerate(best) if re.search(b, f["path"], re.I)), 9), f["path"].rpartition("/")[0] != place, len(f["path"])), default=None)
 
 
 # ---------- this computer ----------
@@ -221,9 +230,10 @@ class Hub:
         every, out, best = options(d), [], None
         can, why = supported(engine, "mlx" if engine == "built-in" and every and every[0]["key"] == "mlx" else arch, params, d.get("pipeline_tag"))
         for o in every:
-            state, note = fit(o, self.pc, engine, arch, repo, params)
+            eyes = o["eyes"] if engine == "built-in" else None
+            state, note = fit({**o, "size": o["size"] + (eyes["size"] if eyes else 0)}, self.pc, engine, arch, repo, params)
             names = {(f["path"].split("/")[-1], f["size"]) for f in o["files"]}
-            out.append({"key": o["key"], "label": o["label"], "size": o["size"], "fit": state, "note": note, "file": o["files"][0]["path"].split("/")[-1],
+            out.append({"key": o["key"], "label": o["label"], "size": o["size"] + (eyes["size"] if eyes else 0), "main": o["size"], "sees": bool(eyes), "fit": state, "note": note, "file": o["files"][0]["path"].split("/")[-1],
                         "have": any(names <= h for h in have)})
             if state == "good":
                 best = o["key"]  # sorted by size: the largest that runs well
@@ -311,6 +321,8 @@ class Hub:
         o = next((o for o in options(d) if o["key"] == key), None)
         if not o or not re.fullmatch(r"[0-9a-f]{40}", d.get("sha") or ""):
             raise HubError("That version is no longer there. Search again.")
+        if o["eyes"] and self.engine() == "built-in":
+            o.update(files=[*o["files"], o["eyes"]], size=o["size"] + o["eyes"]["size"])
         with self.lock:
             if any(j["repo"] == repo and j["key"] == key and j["state"] != "done" for j in self.jobs):
                 raise HubError("That version is already in your downloads.")
@@ -372,6 +384,12 @@ class Hub:
                     folder.rmdir()  # only if it's empty
                 except OSError:
                     pass
+
+    def gone(self, folder):
+        """A model was deleted: take its finished download off the list."""
+        with self.lock:
+            self.jobs = [j for j in self.jobs if not (j["state"] == "done" and j["folder"] == folder and not os.path.isdir(folder))]
+            self._save()
 
     def reveal(self, jid):
         folder = self.job(jid)["folder"]

@@ -10,6 +10,7 @@ permissions:
 env:
   # a small real model, to hold a conversation with. Apache 2.0 license
   MODEL: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf
+  EYES: https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/mmproj-F16.gguf
 jobs:
   page:
     runs-on: ubuntu-latest
@@ -46,13 +47,13 @@ jobs:
         run: desktop\windows\build.ps1
       - name: Get a small model for the test
         shell: pwsh
-        run: curl.exe -fsSL --retry 3 --speed-limit 200000 --speed-time 30 -o "$env:RUNNER_TEMP\model.gguf" $env:MODEL
+        run: curl.exe -fsSL --retry 3 --speed-limit 200000 --speed-time 30 -o "$env:RUNNER_TEMP\model.gguf" $env:MODEL -o "$env:RUNNER_TEMP\eyes.gguf" $env:EYES
       - name: Files, commands, settings and the engine, with a real model
         shell: pwsh
         run: |
           $p = (Get-ChildItem desktop\build\windows-* -Directory)[0].FullName
           $env:OMC_ENGINE = "$p\app\engine\llama-server.exe"
-          & "$p\python\python.exe" -u -B -X utf8 tests\check.py --app "$p\app\app.py" --model "$env:RUNNER_TEMP\model.gguf"
+          & "$p\python\python.exe" -u -B -X utf8 tests\check.py --app "$p\app\app.py" --model "$env:RUNNER_TEMP\model.gguf" --eyes "$env:RUNNER_TEMP\eyes.gguf"
           exit $LASTEXITCODE
       - name: Install it, open it, close it, remove it
         shell: powershell
@@ -89,12 +90,12 @@ jobs:
       - name: Build the packages
         run: desktop/linux/build.sh
       - name: Get a small model for the test
-        run: curl -fsSL --retry 3 --speed-limit 200000 --speed-time 30 -o "$RUNNER_TEMP/model.gguf" "$MODEL"
+        run: curl -fsSL --retry 3 --speed-limit 200000 --speed-time 30 -o "$RUNNER_TEMP/model.gguf" "$MODEL" -o "$RUNNER_TEMP/eyes.gguf" "$EYES"
       - name: Files, commands, settings and the engine, with a real model
         run: |
           mkdir "$RUNNER_TEMP/app" && tar -C "$RUNNER_TEMP/app" -xzf desktop/build/Open-Model-Chat-linux-*.tar.gz
           P="$RUNNER_TEMP/app/Open-Model-Chat"
-          OMC_ENGINE="$P/app/engine/llama-server" "$P/python/bin/python3" -u -B -X utf8 tests/check.py --app "$P/app/app.py" --model "$RUNNER_TEMP/model.gguf"
+          OMC_ENGINE="$P/app/engine/llama-server" "$P/python/bin/python3" -u -B -X utf8 tests/check.py --app "$P/app/app.py" --model "$RUNNER_TEMP/model.gguf" --eyes "$RUNNER_TEMP/eyes.gguf"
       - name: Other kinds of Linux, with nothing extra installed
         run: |
           for image in debian:13 fedora:43; do
@@ -131,12 +132,12 @@ jobs:
       - name: Build the app
         run: mac/build.sh --with-python && mv mac/build/*/Open-Model-Chat.dmg .
       - name: Get a small model for the test
-        run: curl -fsSL --retry 3 --speed-limit 200000 --speed-time 30 -o "$RUNNER_TEMP/model.gguf" "$MODEL"
+        run: curl -fsSL --retry 3 --speed-limit 200000 --speed-time 30 -o "$RUNNER_TEMP/model.gguf" "$MODEL" -o "$RUNNER_TEMP/eyes.gguf" "$EYES"
       - name: Files, commands, settings and the engine, with a real model
         run: |
           R="$(echo mac/build/*/Open\ Model\ Chat.app)/Contents/Resources"
           otool -l "$R/app/engine/llama-server" | grep -A3 LC_BUILD_VERSION | grep minos
-          OMC_ENGINE="$PWD/$R/app/engine/llama-server" "$R/python-arm64/bin/python3.13" -u -B -X utf8 tests/check.py --app "$R/app/app.py" --model "$RUNNER_TEMP/model.gguf"
+          OMC_ENGINE="$PWD/$R/app/engine/llama-server" "$R/python-arm64/bin/python3.13" -u -B -X utf8 tests/check.py --app "$R/app/app.py" --model "$RUNNER_TEMP/model.gguf" --eyes "$RUNNER_TEMP/eyes.gguf"
       - name: Install it from the disk image and try it
         run: mac/try-dmg.sh Open-Model-Chat.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

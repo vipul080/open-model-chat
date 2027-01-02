@@ -25,7 +25,7 @@ ENGINE = {"windows-x64": ("win-vulkan-x64.zip", "6ac73346eb5f5f1b561ea5e15e33f1d
           "linux-x64": ("ubuntu-vulkan-x64.tar.gz", "f17b1e82308365ed0a097a7737816b80e0fde820843edd4412f9ae25b11dee75"),
           "linux-arm64": ("ubuntu-vulkan-arm64.tar.gz", "2e27a8378ecd39221058e6ddb20d53bc8bdb7a0bc465f4a3ee4bcbb22b56cd26"),
           "mac-arm64": ("macos-arm64.tar.gz", "64fbdb46d3868fc7782ecd2f1e4e17d6002773afa1a6c900b7d7fef910c90fc1")}
-FILES = ["app.py", "engine.py", "github.py", "hub.py", "osbits.py", "servers.py", "LICENSE"]
+FILES = ["app.py", "engine.py", "github.py", "hub.py", "osbits.py", "pictures.py", "servers.py", "LICENSE"]
 # parts of Python an app like this never uses
 SKIP = ["include/*", "share/*", "libs/*", "tcl/*", "*/__pycache__/*", "*/test/*", "*/idlelib/*", "*/tkinter/*", "*/turtledemo/*", "*/ensurepip/*", "*/config-3*", "*/site-packages/*", "Scripts/*",
         "lib/tcl*", "lib/tk*", "lib/itcl*", "lib/thread*", "lib/libtcl*", "lib/libtk*", "lib/pkgconfig/*", "*/_tkinter*", "*/_test*", "DLLs/tcl*", "DLLs/tk*", "bin/pip*", "bin/idle*", "bin/pydoc*", "bin/2to3*", "bin/*-config", "*.pdb"]

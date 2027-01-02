@@ -38,6 +38,7 @@ The apps are built from this code [by GitHub](.github/workflows/apps.yml), not o
 - **Branch** from any answer to try another direction in a new chat
 - **Voice mode:** talk with the model and hear its answers as they're written. Tap the orb to interrupt. Commands still need a click. Speech is recognised on your own Mac (macOS 26 or later), never in the cloud
 - **Dictate** into the message box, and have any answer **read out loud**
+- **Show it pictures:** attach a photo, screenshot or drawing and ask about it. The model can also open picture files itself, for example to check its own Blender render. This needs a model that can see; in Get models those say *Sees pictures*
 - **Mention files:** type `@` and part of a name to point the model at a file
 - **Edit and try again:** change a message or ask for another answer; every version is kept (‹ 2 / 3 ›)
 - **Readable answers:** Markdown, tables, maths and highlighted code, with copy, save and wrap on every code block
@@ -45,8 +46,9 @@ The apps are built from this code [by GitHub](.github/workflows/apps.yml), not o
 - **Files panel:** browse, read, edit, play and download what's in the workspace
 - **Speed and memory:** tokens per second under each answer, and a meter for how full the model's memory is
 - **Your own instructions**, saved prompts (type `/`), creativity, notifications and keyboard shortcuts
-- **Get models:** search Hugging Face in the app, see which versions should run on your computer, and download them with pause, resume and a checksum check
+- **Get models:** search Hugging Face in the app, see which versions should run on your computer, and download them with pause, resume and a checksum check. In the app you can also see what each model takes up and delete it
 - **GitHub:** connect your account, open your repositories in the chat, and save work back as a commit or pull request. [You see what would be sent first](#github)
+- **Hear about new versions:** the app says when there is one. It asks GitHub a few times a day and sends nothing about you; turn it off under **Settings → This app**
 - **A model engine inside** (llama.cpp): download a model and chat, without another program. Or connect your own server
 - **Model menu** filled from whatever your server has loaded, or [switch between your own models](#switching-models) that don't fit in memory together
 - **File uploads:** attach with the paperclip, drag and drop, or paste; files stream to `uploads/` in the workspace with a progress bar (up to 50 GB each by default, never overwritten)
@@ -247,6 +249,7 @@ voice.swift     speech to text on a Mac, built and run by app.py when voice is u
 engine.py       the built-in engine: starts llama.cpp for a model in the models folder
 hub.py          finds and downloads models
 github.py       the GitHub connection
+pictures.py     pictures in a chat
 osbits.py       what differs between macOS, Windows and Linux
 desktop/        the Windows and Linux apps
 mac/            the Mac app

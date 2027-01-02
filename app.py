@@ -45,6 +45,7 @@ import engine  # noqa: E402
 import github  # noqa: E402
 import hub  # noqa: E402
 import osbits  # noqa: E402
+import pictures  # noqa: E402
 import servers  # noqa: E402
 
 DIST = (HERE / "web" / "dist").resolve()
@@ -96,6 +97,13 @@ TOOLS = [
             "path": {"type": "string", "description": "File path relative to the workspace."},
             "start_line": {"type": "integer", "description": "First line to read, counted from 1. Leave out to read from the start."},
             "line_count": {"type": "integer", "description": "How many lines to read. Leave out to read to the end."}},
+            "required": ["path"]}}},
+    {"type": "function", "function": {
+        "name": "look_at_picture",
+        "description": "Look at a picture file with your own eyes: a PNG, JPEG or GIF in the workspace, such as a photo, a screenshot or a render you just made. "
+                       "Use it to check how your work looks, then fix what is wrong. Pictures the user attaches are already shown to you.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "The picture's path relative to the workspace."}},
             "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "search_files",
@@ -188,15 +196,23 @@ TOOLS = [
 ]
 
 
-def active_tools():
+def active_tools(model=""):
     off = set() if CFG["commands"] else {"run_command", "command_output", "stop_command"}
     if not CFG["image_command"]:
         off.add("make_image")
+    if not can_see(model):
+        off.add("look_at_picture")
     return [t for t in TOOLS if t["function"]["name"] not in off] + (github.TOOLS if GITHUB and GITHUB.ready() else [])
 
 
 IMAGE_RULE = ("\n- When the user asks for a picture, image, drawing, logo or texture, use make_image and write a detailed prompt yourself. Make one unless they ask for more. "
-              "They see it in the chat, but you can't see it, so don't claim how it turned out. You can't change a picture that is already made, only make a new one.")
+              "They see it in the chat. You haven't seen it, unless you have the look_at_picture tool and open it, so don't claim how it turned out. You can't change a picture that is already made, only make a new one.")
+
+
+EYES_RULE = ("\n- Pictures the user attaches are shown to you in the chat: look at them and answer, without using a tool. "
+             "Use look_at_picture only for other picture files, and never read_file.")
+NO_TOOLS = ("You are a helpful assistant running locally on the user's computer. Answer in the chat. You have no tools right now, so you can't open files, change them or run commands; "
+            "if the user asks for that, tell them to turn on Tools below the message box. Do not guess: if you are not sure, say so.")
 
 
 def system_prompt() -> str:
@@ -315,6 +331,46 @@ def context_size():
             n = _N_CTX["n"]  # busy or restarting: keep the last known size
         _N_CTX.update(n=n, at=time.time())
     return _N_CTX["n"]
+
+
+_SEES = {"at": 0.0, "for": None, "yes": False}
+
+
+def can_see(model=""):
+    """Does the model that runs now understand pictures? Checked again every minute."""
+    who = (CFG["base_url"], model or CFG["model"])
+    if time.time() - _SEES["at"] > 60 or _SEES["for"] != who:
+        root = CFG["base_url"].rstrip("/")
+        _SEES.update(yes=pictures.server_sees(root[:-3] if root.endswith("/v1") else root, who[1], with_key), at=time.time())
+        _SEES["for"] = who
+    return _SEES["yes"]
+
+
+def load_picture(path):
+    """(type, bytes) of a picture in the chat, or None when it's gone or isn't one."""
+    try:
+        p = safe_path(path)
+        if not p.is_file() or p.stat().st_size > pictures.MOST:
+            return None
+        data = p.read_bytes()
+    except (ToolError, OSError):
+        return None
+    what = pictures.kind(data[:16])
+    return (what[0], data) if what else None
+
+
+def look_at_picture(args):
+    """-> (what the model reads, the path of the copy it's shown)"""
+    p = safe_path(args.get("path"))
+    if not p.is_file():
+        raise ToolError(f"{show(p)} does not exist or is not a file")
+    if p.stat().st_size > pictures.MOST:
+        raise ToolError(f"this picture is too big to look at ({fmt_bytes(p.stat().st_size)}, the most is {fmt_bytes(pictures.MOST)}). Make a smaller copy first")
+    try:
+        name = pictures.keep(CFG["workspace"] / pictures.FOLDER, p.read_bytes())
+    except ValueError as e:
+        raise ToolError(f"{e} Convert it to PNG first, then look at that")
+    return f"Opened {show(p)}. It's shown to you below.", f"{pictures.FOLDER}/{name}"
 
 
 # ---------------------------------------------------------------- file tools
@@ -503,7 +559,7 @@ def read_text_file(p: Path, start=None, count=None) -> str:
                     out.append(line)
                     size += len(line)
     except UnicodeDecodeError:
-        raise ToolError("not a text file")
+        raise ToolError("not a text file" + (". It's a picture: use look_at_picture to see it" if can_see() and load_picture(str(p)) else ""))
     if not out:
         raise ToolError(f"{show(p)} has only {total} lines")
     return f"[Lines {start}-{start + len(out) - 1} of {total}. This line is not part of the file.]\n" + "".join(out)
@@ -1312,7 +1368,7 @@ class Switcher:
         except subprocess.SubprocessError:
             self.error = f"{pick['name']} took too long to start."
         finally:
-            self.at = _N_CTX["at"] = 0  # look again at what's running and how much it can remember
+            self.at = _N_CTX["at"] = _SEES["at"] = 0  # look again at what's running and how much it can remember
             self.starting = ""
             IMAGE_LOCK.release()
 
@@ -1341,11 +1397,30 @@ class BuiltIn(Switcher):
         if not self.starting:
             d["choice"] = self.now = self.engine.running()  # costs nothing, so always right
         full = {m["id"]: m for m in self.engine.models()} if d["choices"] else {}
-        d["choices"] = [{**c, "folder": full[c["id"]]["folder"], "file": full[c["id"]]["file"], "size": full[c["id"]]["size"]} for c in d["choices"] if c["id"] in full]
+        d["choices"] = [{**c, "folder": full[c["id"]]["folder"], "file": full[c["id"]]["file"], "size": full[c["id"]]["size"], "eyes": bool(full[c["id"]]["eyes"])} for c in d["choices"] if c["id"] in full]
         return {**d, "switch_error": self.error or self.engine.crashed, "engine": True}
 
     def busy(self):
         return bool(self.starting or self.engine.running())
+
+    def delete(self, mid):
+        """Delete a model's files for good. Only files this app lists as a model, in the models folder."""
+        m = next((m for m in self.engine.models() if m["id"] == mid), None)
+        if not m:
+            raise ToolError("That model is no longer there.")
+        if self.starting:
+            raise ToolError(f"{self.starting} is still starting. Wait for that first.")
+        if self.engine.running() == mid:
+            if any(not r.done for r in list(RUNS.values())):
+                raise ToolError("This model is writing a reply. Wait for it to finish, or stop it, then delete the model.")
+            self.engine.forget()
+        try:
+            self.engine.delete(m)
+        except OSError as e:
+            raise ToolError(f"It couldn't be deleted ({e.strerror}).")
+        finally:
+            self.at = _N_CTX["at"] = _SEES["at"] = 0
+        return m["folder"]
 
     def resume(self):
         """Open the model that was used last time."""
@@ -1370,6 +1445,23 @@ class BuiltIn(Switcher):
             self.use(m["id"])
         except ToolError:
             pass
+
+
+RELEASES = os.environ.get("OMC_RELEASES", "https://api.github.com/repos/vipul080/open-model-chat/releases/latest")
+_NEWEST = {"at": 0.0, "version": ""}
+
+
+def newest_version():
+    """The version on the download page, asked at most every six hours. "" when it isn't known."""
+    if time.time() - _NEWEST["at"] > 6 * 3600:
+        _NEWEST["at"] = time.time()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(RELEASES, headers={"User-Agent": "open-model-chat", "Accept": "application/vnd.github+json"}), timeout=10) as r:
+                m = re.fullmatch(r"v?(\d{1,4}(?:\.\d{1,4}){1,3})", str(json.load(r).get("tag_name")))
+            _NEWEST["version"] = m[1] if m else ""
+        except (OSError, ValueError, AttributeError):
+            _NEWEST["at"] = time.time() - 5 * 3600  # try again in an hour
+    return _NEWEST["version"]
 
 
 SWITCH = None
@@ -1406,7 +1498,7 @@ WRITING = {"write_file": "Writing", "append_file": "Adding to", "edit_file": "Ed
            "run_command": "Writing a command", "make_image": "Describing a picture", "github_save": "Getting ready to save to GitHub", "github_post": "Writing for GitHub"}
 DOING = {"list_folder": "Looking in", "read_file": "Opening", "search_files": "Searching files", "run_command": "Running",
          "command_output": "Checking a command", "stop_command": "Stopping a command", "write_file": "Saving", "append_file": "Saving",
-         "edit_file": "Saving", "make_image": "Getting ready to make a picture",
+         "edit_file": "Saving", "look_at_picture": "Looking at", "make_image": "Getting ready to make a picture",
          "github_look": "Looking on GitHub", "github_get": "Getting the code from GitHub", "github_save": "Checking what would be sent", "github_post": "Checking what would be sent"}
 
 
@@ -1423,9 +1515,9 @@ def writing_status(name, raw):
 
 def doing_status(name, args):
     label = DOING.get(name, "Working")
-    what = args.get("command") if name == "run_command" else args.get("path") if label in ("Looking in", "Opening", "Saving") else ""
+    what = args.get("command") if name == "run_command" else args.get("path") if label in ("Looking in", "Looking at", "Opening", "Saving") else ""
     what = " ".join(str(what or "").split())
-    if label in ("Opening", "Saving", "Looking in"):
+    if label in ("Opening", "Saving", "Looking in", "Looking at"):
         what = what.rstrip("/").split("/")[-1] or "the folder"
     return f"{label} {what[:60]}{'…' if len(what) > 60 else ''}".strip()
 
@@ -1442,9 +1534,11 @@ def call_model(model, messages, effort, use_tools, on_event, should_stop=lambda:
 
 
 def _call_model(model, messages, effort, use_tools, on_event, should_stop, options):
+    if any("pictures" in m for m in messages):
+        messages = pictures.expand(messages, can_see(model), load_picture)
     body = {**options, "model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True}}
     if use_tools:
-        body["tools"] = active_tools()
+        body["tools"] = active_tools(model)
     if effort and effort != "default":
         body["reasoning_effort"] = effort
     resp, waited = None, 0.0
@@ -1590,12 +1684,13 @@ def answer(run, req):
     options = {k: float(req[k]) for k in ("temperature", "top_p") if isinstance(req.get(k), (int, float)) and 0 <= req[k] <= 2}
     own = str(req.get("instructions") or "").strip()[:INSTRUCTIONS_MAX]
     own = f"\n\nThe user's own instructions for you:\n{own}" if own else ""
-    messages = [{"role": "system", "content": system_prompt() + (IMAGE_RULE if CFG["image_command"] else "") + (github.RULE if GITHUB and GITHUB.ready() else "") + own}] + compact_history(history)
+    rules = system_prompt() + (IMAGE_RULE if CFG["image_command"] else "") + (github.RULE if GITHUB and GITHUB.ready() else "") if use_tools else NO_TOOLS
+    messages = [{"role": "system", "content": rules + own}] + compact_history(history)
 
     def inject(items):
         for it in items:
             umsg = {"role": "user", "content": STEER_NOTE + " Take it into account, "
-                    "then carry on or change course as they ask:]\n" + it["content"]}
+                    "then carry on or change course as they ask:]\n" + it["content"], **({"pictures": it["pictures"]} if it.get("pictures") else {})}
             messages.append(umsg)
             log_chat(chat_id, "Guest" if CFG["password"] else "User", it["content"])
             emit("injected", id=it["id"], message=umsg)
@@ -1607,6 +1702,8 @@ def answer(run, req):
                 raise ClientGone()
             models = list_models()
             model = models[0] if models else ""
+        if use_tools and can_see(model):
+            messages[0]["content"] = rules + EYES_RULE + own
         bad_calls = ctx_fixes = silent = 0  # failures in a row; any good step resets them
         tool_steps = 0
         for _ in (range(CFG["max_steps"]) if CFG["max_steps"] > 0 else itertools.count()):
@@ -1693,7 +1790,7 @@ def answer(run, req):
             for c in calls:
                 fn = c.get("function", {})
                 name = fn.get("name", "")
-                args, change = {}, None
+                args, change, seen = {}, None, None
                 try:
                     raw = fn.get("arguments") or "{}"
                     args = json.loads(raw) if isinstance(raw, str) else raw
@@ -1704,6 +1801,8 @@ def answer(run, req):
                     if name == "update_notes":
                         result, ok = save_notes(chat_id, args.get("notes")), True
                         emit("notes", text=read_notes(chat_id))
+                    elif name == "look_at_picture":
+                        (result, seen), ok = look_at_picture(args), True
                     elif name in github.ASKS:
                         result, ok = github_send(run, name, args), True
                     else:
@@ -1712,7 +1811,7 @@ def answer(run, req):
                     result, ok = f"Error: {e}", False
                 except Exception as e:
                     result, ok = f"Error: {type(e).__name__}: {e}", False
-                tmsg = {"role": "tool", "tool_call_id": c.get("id", ""), "content": result}
+                tmsg = {"role": "tool", "tool_call_id": c.get("id", ""), "content": result, **({"pictures": [seen]} if seen else {})}
                 messages.append(tmsg)
                 emit("tool", name=name, args=args if isinstance(args, dict) else {}, result=result, ok=ok, message=tmsg,
                      **({"change": change} if change else {}))
@@ -1745,6 +1844,8 @@ MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif
 def browse_path(rel) -> Path:
     """A path the Files panel may show: always inside the workspace (also with --full-access), nothing hidden."""
     ws = CFG["workspace"]
+    if re.fullmatch(re.escape(pictures.FOLDER) + r"/[0-9a-f]{24}\.(png|jpg|gif)", str(rel)) and not (ws / rel).is_symlink():
+        return ws / rel  # what the model looked at
     full = (ws / str(rel or ".")).resolve()
     if full != ws and ws not in full.parents:
         raise ToolError("outside the workspace")
@@ -1814,6 +1915,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, "text/plain", b"forbidden")
             return True
         return False
+
+    def _picture(self):
+        try:
+            n = int(self.headers.get("Content-Length", ""))
+            if not 0 < n <= pictures.MOST:
+                raise ValueError
+            return self._json({"path": f"{pictures.FOLDER}/{pictures.keep(CFG['workspace'] / pictures.FOLDER, self.rfile.read(n))}"})
+        except ValueError:
+            return self._json({"error": "not a picture"}, 400)
+        except OSError as e:
+            return self._json({"error": f"it couldn't be saved ({e.strerror})"}, 500)
 
     def _upload(self):
         """Stream one file into <workspace>/uploads. POST /api/upload?name=<file name>, raw bytes as the body.
@@ -1885,6 +1997,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/run":  # a page that was refreshed or reopened picks its reply up again
             run = RUNS.get((query.get("id") or [""])[0])
             return self._follow(run) if run else self._json({"error": "not running"}, 404)
+        if url.path == "/api/update":  # only asked while "Tell me about new versions" is on
+            return self._json({"version": newest_version() if APP_DIR else ""})
         if url.path == "/api/files":
             return self._files(query)
         if url.path == "/api/file":
@@ -1937,11 +2051,11 @@ class Handler(BaseHTTPRequestHandler):
                     models, ready, error = [], False, str(e)
                 if models or not SERVERS or (isinstance(SWITCH, BuiltIn) and SWITCH.busy()) or not SERVERS.settle():
                     break
-                _N_CTX["at"] = 0.0
+                _N_CTX["at"] = _SEES["at"] = 0.0
             return self._json({**menu, "workspace": "" if CFG["password"] else CFG["workspace"].as_posix(), "system": osbits.NAME,
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
-                               "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
+                               "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "sees": can_see(CFG["model"] or (models[0] if models else "")) if ready else None, "app": bool(APP_DIR), "commands": CFG["commands"],
                                "voice": voice_possible(), "hub": bool(HUB), "github": bool(GITHUB), "servers": bool(SERVERS), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"], "can_free": bool(APP_DIR),
                                "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
@@ -1966,6 +2080,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?")[0] == "/api/upload":
             return self._upload()
+        if self.path == "/api/picture":  # a copy of an attached picture, made by the page for the model: upright, and no bigger than it needs
+            return self._picture()
         if self.path.split("?")[0] == "/api/voice":
             return self._voice()
         if self.path == "/api/save":
@@ -1974,7 +2090,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 content = str(req["content"])
-                item = {"id": str(req.get("id") or uuid.uuid4().hex)[:64], "content": content}
+                item = {"id": str(req.get("id") or uuid.uuid4().hex)[:64], "content": content, "pictures": pictures.paths(req)[:20]}
                 if not content.strip() or len(content) > STEER_MAX:
                     raise ValueError
             except Exception:
@@ -2010,13 +2126,18 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json({"done": done, "error": "bad request"}, 400)
             return self._json({"done": done})
-        if self.path == "/api/hub":  # {"do": "download", "repo", "key"} or {"do": "pause" | "resume" | "remove" | "reveal", "id"}
+        if self.path == "/api/hub":  # {"do": "download", "repo", "key"}, {"do": "pause" | "resume" | "remove" | "reveal", "id"} or {"do": "delete", "model"}
             if not HUB:
                 return self._json({"error": "Model downloads are off here."}, 403)
             try:
                 req = json.loads(self.rfile.read(min(65536, int(self.headers.get("Content-Length", 0)))))
                 if req["do"] == "download":
                     HUB.download(str(req["repo"]), str(req["key"]))
+                elif req["do"] == "delete" and isinstance(SWITCH, BuiltIn):
+                    try:
+                        HUB.gone(SWITCH.delete(str(req["model"])))
+                    except ToolError as e:
+                        return self._json({"error": str(e)})
                 elif req["do"] in ("pause", "resume", "remove", "reveal"):
                     getattr(HUB, req["do"])(str(req["id"]))
                 else:
@@ -2036,7 +2157,7 @@ class Handler(BaseHTTPRequestHandler):
                 SERVERS.choose(req["url"], req.get("key"))
                 if isinstance(SWITCH, BuiltIn):
                     SWITCH.engine.forget()
-                _N_CTX["at"] = 0.0
+                _N_CTX["at"] = _SEES["at"] = 0.0
                 return self._json({"ok": True})
             except servers.ServerError as e:
                 return self._json({"error": str(e)})

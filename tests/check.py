@@ -11,11 +11,13 @@ import shutil
 import socket
 import subprocess
 import sys
+import struct
 import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +28,7 @@ import tiny_model  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--model")
+ap.add_argument("--eyes", help="the mmproj file that goes with --model")
 ap.add_argument("--app", default=str(HERE.parent / "app.py"))
 args = ap.parse_args()
 passed, failed = [], []
@@ -46,6 +49,8 @@ def free_port():
 
 class Pretend(http.server.BaseHTTPRequestHandler):
     """A model server that does what the message says: {"tool": name, ...arguments}."""
+    sees, got = False, {}
+
     def log_message(self, *a):
         pass
 
@@ -57,16 +62,24 @@ class Pretend(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self.out(json.dumps({"data": [{"id": "pretend"}]}).encode())
+        self.out(json.dumps({"tag_name": "v99.1.0"} if self.path == "/newest" else {"data": [{"id": "pretend", "vision": self.sees}]}).encode())
 
     def do_POST(self):
-        last = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][-1]
+        Pretend.got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        last = Pretend.got["messages"][-1]
         d = {"content": "Done."}
-        if last["role"] == "user" and last["content"].startswith("{"):
+        if last["role"] == "user" and isinstance(last["content"], str) and last["content"].startswith("{"):
             c = json.loads(last["content"])
             d = {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": c.pop("tool"), "arguments": json.dumps(c)}}]}
         end = {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if "tool_calls" in d else "stop"}]}
         self.out("".join(f"data: {json.dumps(e)}\n\n" for e in [{"choices": [{"index": 0, "delta": d}]}, end]).encode() + b"data: [DONE]\n\n", "text/event-stream")
+
+
+def png(colour, side=256):
+    def part(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+            + part(b"IDAT", zlib.compress((b"\0" + bytes(colour) * side) * side)) + part(b"IEND", b""))
 
 
 root = Path(tempfile.mkdtemp(prefix="omc-check-")).resolve()
@@ -103,9 +116,9 @@ def call(path, body=None, **headers):
         slowest = max(slowest, (round(time.time() - t, 1), path))
 
 
-def chat(message, allow=True, turbo=True, model="", limit=300, **more):
+def chat(message, allow=True, turbo=True, model="", limit=300, pictures=(), **more):
     """Everything that happened in one reply."""
-    body = {"messages": [{"role": "user", "content": message if isinstance(message, str) else json.dumps(message)}], "auto_run": turbo, "run_id": os.urandom(8).hex(), "model": model, **more}
+    body = {"messages": [{"role": "user", "content": message if isinstance(message, str) else json.dumps(message), **({"pictures": pictures} if pictures else {})}], "auto_run": turbo, "run_id": os.urandom(8).hex(), "model": model, **more}
     req, out, end = urllib.request.Request(f"http://127.0.0.1:{port}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"}), [], time.time() + limit
     with urllib.request.urlopen(req, timeout=limit) as r:
         for line in r:
@@ -139,6 +152,7 @@ try:
     # ---------- files, commands, settings
     web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pretend)
     threading.Thread(target=web.serve_forever, daemon=True).start()
+    os.environ["OMC_RELEASES"] = f"http://127.0.0.1:{web.server_port}/newest"
     start()
     info = call("/api/info")
     check("starts", info.get("servers") and info.get("can_free") and info["system"] == osbits.NAME, info)
@@ -155,6 +169,29 @@ try:
     check("files panel", [i["path"] for i in call("/api/files?path=sub%20dir").get("items", [])] == ["sub dir/héllo.txt"])
     check("outside is closed", "outside the workspace" in tool({"tool": "write_file", "path": str(root / "no.txt"), "content": "x"}) and not (root / "no.txt").exists())
     check("outside is closed, sideways", "outside the workspace" in tool({"tool": "read_file", "path": "../app.log"}))
+    check("knows the newest version", call("/api/update") == {"version": "99.1.0"}, call("/api/update"))
+
+    def offered():
+        return "look_at_picture" in [t["function"]["name"] for t in Pretend.got["tools"]]
+
+    def shown():
+        return sum(p["type"] == "image_url" for m in Pretend.got["messages"] if isinstance(m["content"], list) for p in m["content"])
+    (work / "red.png").write_bytes(png((230, 20, 20)))
+    chat("hi")
+    check("no eyes, no looking", not offered())
+    Pretend.sees = True
+    call("/api/servers", {"url": f"http://127.0.0.1:{web.server_port}"})
+    say = tool({"tool": "look_at_picture", "path": "red.png"})
+    check("looks at a picture", offered() and shown() == 1 and "Opened red.png" in say and call("/api/info")["sees"] is True, say)
+    copy = json.loads(say)["message"]["pictures"][0]
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/file?path={copy}", timeout=10) as r:
+        check("the page can show what it saw", r.read() == png((230, 20, 20)))
+    check("told how pictures work", "look_at_picture only for" in Pretend.got["messages"][0]["content"])
+    chat("hi", tools=False)
+    check("tools off: none offered, none mentioned", "tools" not in Pretend.got and "read_file" not in json.dumps(Pretend.got), Pretend.got["messages"][0])
+    check("only pictures", "PNG, JPEG or GIF" in tool({"tool": "look_at_picture", "path": "sub dir/héllo.txt"}))
+    chat("and these?", pictures=[copy, "../app.log", "sub dir/héllo.txt"])
+    check("attached pictures are shown, and nothing else", shown() == 1, Pretend.got["messages"][-1:])
     say = tool({"tool": "run_command", "command": "echo \"héllo 'there'\"; echo two"})
     check("command", "exit code 0" in say and "héllo 'there'" in say and "two" in say, say)
     check("command that fails", "exit code 3" in tool({"tool": "run_command", "command": "exit 3"}))
@@ -196,6 +233,7 @@ try:
         check("no models yet", info.get("engine") and info["choices"] == [], info)
         (models / "Tiny-Q4_K_M").mkdir()
         tiny_model.write(models / "Tiny-Q4_K_M" / "Tiny-Q4_K_M.gguf")
+        (models / "Tiny-Q4_K_M" / "mmproj-F16.gguf").write_bytes(b"not eyes")  # it has to start without them
         (models / "Broken-Q8_0.gguf").write_bytes((models / "Tiny-Q4_K_M" / "Tiny-Q4_K_M.gguf").read_bytes()[:30000])
         tiny_model.write(models / "Strange-Q8_0.gguf", "nosuchthing")
         (models / "mmproj-Tiny.gguf").write_bytes(b"x")
@@ -210,6 +248,7 @@ try:
         check("says it can't run a type", "can't run this type" in i.get("switch_error", "") and not i["choice"], i)
         i = switch("Tiny")
         check("starts a model", i.get("choice") == "Tiny-Q4_K_M/Tiny-Q4_K_M.gguf" and i["model_ready"] and i["models"] == ["Tiny"], i)
+        check("starts without its broken eyes", i.get("sees") is False, i)
         check("knows its context", (i.get("context") or 0) >= 4096, i)
         for _ in range(5):  # this model writes nonsense, and now and then its first word is the end of the reply
             out = chat("hi", tools=False)
@@ -238,13 +277,19 @@ try:
         i = switch("Broken")
         check("says a file is damaged", bool(i.get("switch_error")) and not i["choice"], i)
         print("Broken file:", i.get("switch_error"))
+        check("only deletes models", "error" in call("/api/hub", {"do": "delete", "model": "../app.log"}) and (root / "app.log").is_file())
+        r = call("/api/hub", {"do": "delete", "model": "Strange-Q8_0.gguf"})
+        check("deletes a model", "error" not in r and not (models / "Strange-Q8_0.gguf").exists() and (models / "Broken-Q8_0.gguf").is_file(), r)
         if args.model:
-            shutil.copy(args.model, models / "Real-Q4_K_M.gguf")
+            (models / "Real-Q4_K_M").mkdir()
+            shutil.copy(args.model, models / "Real-Q4_K_M" / "Real-Q4_K_M.gguf")
+            if args.eyes:
+                shutil.copy(args.eyes, models / "Real-Q4_K_M" / "mmproj-F16.gguf")
             until(lambda: any(c["name"] == "Real" for c in call("/api/info")["choices"]), 30)
             names = call("/api/info")["choices"]
             t = time.time()
             i = switch("Real", 600)
-            check("starts a real model", i.get("choice") == "Real-Q4_K_M.gguf", i)
+            check("starts a real model", i.get("choice") == "Real-Q4_K_M/Real-Q4_K_M.gguf", i)
             print(f"Real model: ready in {time.time() - t:.0f} s, context {i.get('context')}")
             t = time.time()
             for _ in range(3):  # such a small one makes mistakes
@@ -253,6 +298,18 @@ try:
                     break
             print(f"Real model: answered in {time.time() - t:.0f} s:", "".join(e.get("text", "") for e in out if e["type"] == "content")[:300])
             check("a real model uses a tool", (work / "note.txt").is_file() and "banana" in (work / "note.txt").read_text("utf-8"), [e for e in out if e["type"] not in ("content", "reasoning", "status", "ping")])
+            if args.eyes:
+                check("a real model has eyes", i.get("sees") is True, i)
+                t, said = time.time(), ""
+                for _ in range(3):
+                    out = chat("What is the main colour of this picture? Answer with one word.", pictures=["red.png"], effort="none", tools=False, limit=300)
+                    said = "".join(e.get("text", "") for e in out if e["type"] == "content")
+                    if "red" in said.lower():
+                        break
+                print(f"Real model: saw the picture in {time.time() - t:.0f} s: {said[:100]!r}")
+                check("a real model sees red", "red" in said.lower(), out[-4:])
+            r = call("/api/hub", {"do": "delete", "model": "Real-Q4_K_M/Real-Q4_K_M.gguf"})
+            check("deletes the model in use", "error" not in r and not (models / "Real-Q4_K_M").exists() and not call("/api/info")["choice"], r)
         switch("Tiny")
         engine_pid = int((data / "engine.pid").read_text())
         check("another server closes the engine", call("/api/servers", {"url": f"http://127.0.0.1:{web.server_port}"}).get("ok") and until(lambda: not alive(engine_pid), 10))

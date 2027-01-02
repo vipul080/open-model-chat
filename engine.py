@@ -71,7 +71,7 @@ class Engine:
 
     # ---------- the models on this computer ----------
     def models(self):
-        """[{id, name, hint, folder, file, size}] for every whole model in the models folder. id: the first file's place in it."""
+        """[{id, name, hint, folder, file, size, parts, eyes}] for every whole model in the models folder. id: the first file's place in it."""
         found = []
         try:
             places = [self.folder] + sorted((p for p in self.folder.iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda p: p.name.lower())
@@ -80,7 +80,9 @@ class Engine:
         for place in places:
             sets = {}
             try:
-                files = [f for f in os.scandir(place) if f.name.lower().endswith(".gguf") and not f.name.startswith(".") and not EXTRA.search(f.name) and f.is_file()]
+                there = list(os.scandir(place))
+                eyes = sorted(f.name for f in there if "mmproj" in f.name.lower() and f.name.lower().endswith(".gguf") and f.is_file())
+                files = [f for f in there if f.name.lower().endswith(".gguf") and not f.name.startswith(".") and not EXTRA.search(f.name) and f.is_file()]
                 for f in files:
                     m = SPLIT.search(f.name[:-5])
                     sets.setdefault((f.name[:m.start()], int(m[2])) if m else (f.name[:-5], 1), []).append((int(m[1]) if m else 1, f.name, f.stat().st_size))
@@ -91,10 +93,30 @@ class Engine:
                 if [p[0] for p in parts] != list(range(1, count + 1)):
                     continue  # a part is missing
                 size, q = sum(p[2] for p in parts), QUANT.search(stem)
+                base = (stem[:q.start()] if q else stem).strip("-_. ").lower()  # eyes: the file that lets it see pictures
                 name = re.sub(r"[-_ ]+", " ", stem[:q.start()] if q else stem).strip(" .") or stem
                 found.append({"id": (place / parts[0][1]).relative_to(self.folder).as_posix(), "name": name[:80], "hint": " · ".join(x for x in (q[1] if q else "", f"{size / GB:.1f} GB") if x),
-                              "folder": str(place), "file": parts[0][1], "size": size})
+                              "folder": str(place), "file": parts[0][1], "size": size, "parts": [p[1] for p in parts],
+                              "eyes": next((e for e in eyes if (len(sets) == 1 and place != self.folder) or (base and base in e.lower())), "")})
         return found
+
+    def delete(self, m):
+        """Delete one of models(), with its eyes if no other model uses them, and its folder if that leaves it empty."""
+        place, rest = Path(m["folder"]), [x for x in self.models() if x["folder"] == m["folder"] and x["id"] != m["id"]]
+        for name in m["parts"] + ([m["eyes"]] if m["eyes"] and not any(x["eyes"] == m["eyes"] for x in rest) else []):
+            for left in range(20, -1, -1):  # Windows lets go of a file a moment after the engine has stopped
+                try:
+                    (place / name).unlink(missing_ok=True)
+                    break
+                except PermissionError:
+                    if not left:
+                        raise
+                    time.sleep(0.25)
+        if place != self.folder:
+            try:
+                place.rmdir()
+            except OSError:
+                pass  # something else is in there
 
     def devices(self):
         """[(name, bytes)]: the graphics chips the engine can use."""
@@ -130,22 +152,30 @@ class Engine:
         with self.lock:
             self.stop()
             self.crashed = ""
-            gpu = self.devices()
+            gpu, eyes = self.devices(), m["eyes"]
             try:
-                self._start(m, gpu)
+                try:
+                    self._start(m, gpu, eyes)
+                except EngineError as e:
+                    if not eyes or "can't run this type" in str(e) or "too long" in str(e) or ("damaged" in str(e) and not self._eyes_failed()):
+                        raise
+                    eyes = ""
+                    self._start(m, gpu)  # without its eyes it can still talk
             except EngineError as e:
                 if not gpu or "can't run this type" in str(e) or "damaged" in str(e):
                     raise
-                self._start(m, [])  # a graphics driver can be the problem: try once more on the processor alone
+                self._start(m, [], eyes)  # a graphics driver can be the problem: try once more on the processor alone
             self._remember(mid)
 
-    def _start(self, m, gpu):
+    def _start(self, m, gpu, eyes=""):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         key = secrets.token_urlsafe(32)
         cmd = [str(self.program), "-m", str(self.folder / m["id"]), "--host", "127.0.0.1", "--port", str(port), "--alias", m["name"], "--no-ui", "--offline",
                "--jinja", "--parallel", "1", "--sleep-idle-seconds", str(IDLE)]
+        if eyes:
+            cmd += ["--mmproj", str(Path(m["folder"]) / eyes), "--image-max-tokens", "2048"]  # a bigger picture would only cost time
         if gpu:
             # the context becomes as long as fits. Without a limit it would take all graphics memory, also for a small model
             spare = max(1.5 * GB, gpu[0][1] - m["size"] - CHAT_MEMORY) if len(gpu) == 1 else 1.5 * GB
@@ -188,6 +218,12 @@ class Engine:
         """Another model server was chosen: close the model, and don't open it again next time."""
         self.stop()
         self._remember("")
+
+    def _eyes_failed(self):
+        try:
+            return bool(re.search(r"failed to load (multimodal|clip|CLIP|mmproj)|mmproj.*fail|clip_init|mtmd", (self.data / "engine.log").read_bytes()[-20_000:].decode("utf-8", "replace")))
+        except OSError:
+            return False
 
     def _why(self):
         """What went wrong, from the end of the engine's log."""

@@ -1,6 +1,6 @@
 import React, { memo, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, Github, GitBranch, Image as ImageIcon, ListTree, MoveRight,
+  AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, Eye, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, Github, GitBranch, Image as ImageIcon, ListTree, MoveRight,
   NotebookPen, Pencil, Redo2, RefreshCw, ScrollText, Search, Square, Terminal, Undo2, Volume2, VolumeX, Wrench, X,
 } from "lucide-react";
 import { CopyText, LiveMarkdown, Markdown } from "./markdown.jsx";
@@ -8,11 +8,13 @@ import { Orb } from "./orb.jsx";
 import { GitHubApproval } from "./github.jsx";
 import { readAloud, useVoice } from "./voice.js";
 import { byFile, shown, splitThink } from "./history.js";
+import { isPicture, pictureUrl } from "./pictures.js";
 
 export const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
   : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 const TOOL_META = {
   list_folder: { icon: ListTree, label: "Listed folder", fail: "Couldn't list folder" },
+  look_at_picture: { icon: Eye, label: "Looked at", fail: "Couldn't look at" },
   read_file: { icon: FileText, label: "Read file", fail: "Couldn't read file" },
   search_files: { icon: Search, label: "Searched files", fail: "Couldn't search" },
   create_folder: { icon: FolderPlus, label: "Created folder", fail: "Couldn't create folder" },
@@ -82,6 +84,15 @@ function ReadAloud({ text }) {
   return <button onClick={() => readAloud(text, text)} aria-pressed={on} title={on ? "Stop reading" : "Read this answer out loud"} className={ACT}>{on ? <VolumeX size={13} /> : <Volume2 size={13} />} {on ? "Stop" : "Listen"}</button>;
 }
 
+function Thumb({ f, onOpen }) {
+  const [gone, setGone] = useState(false);
+  return (
+    <button onClick={() => onOpen(f.path)} title={f.name} className="overflow-hidden rounded-xl border border-zinc-200 bg-white text-xs text-zinc-500 hover:border-accent-300 dark:border-zinc-700 dark:bg-zinc-900">
+      {gone ? <span className="block px-2.5 py-1">{f.name}</span> : <img src={pictureUrl(f.path)} alt={f.name} loading="lazy" onError={() => setGone(true)} className="max-h-56 max-w-full object-contain" />}
+    </button>
+  );
+}
+
 function UserMessage({ m, i, busy, startEdit, on }) {
   const [draft, setDraft] = useState(null);
   const box = useRef(null);
@@ -96,7 +107,7 @@ function UserMessage({ m, i, busy, startEdit, on }) {
       <div className={`flex max-w-[85%] flex-col items-end gap-1 ${editing ? "w-full" : ""}`}>
         {m._files?.length > 0 && (
           <div className="flex flex-wrap justify-end gap-1.5">
-            {m._files.map((f) => (
+            {m._files.map((f) => isPicture(f.name) ? <Thumb key={f.path} f={f} onOpen={on.open} /> : (
               <button key={f.path} title={f.path} onClick={() => on.open(f.path)}
                 className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:border-accent-300 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
                 <FileText size={12} className="text-accent-500" /> {f.name} <span className="text-zinc-400">{fmtSize(f.size)}</span>
@@ -290,6 +301,7 @@ function Reasoning({ text, open: initial = false, live }) {
 }
 
 const picture = (m) => m.role === "tool" && m._name === "make_image" && /^Saved (images\/[\w.-]+\.png) /.exec(String(m.content))?.[1];
+const lookedAt = (m) => m.role === "tool" && m._name === "look_at_picture" && m.pictures?.[0];
 function MadePicture({ m, onOpen }) {
   const path = picture(m), [gone, setGone] = useState(false);
   if (gone) return <p className="text-xs text-zinc-500">The picture {path} isn't there any more.</p>;
@@ -302,7 +314,7 @@ function ToolCard({ m, onOpen }) {
   const meta = TOOL_META[m._name] || { icon: Wrench, label: m._name || "Tool" }, Icon = meta.icon;
   const ok = m._ok ?? !String(m.content).startsWith("Error"), a = m._args || {};
   const target = (/^github_/.test(m._name || "") ? [a.repo || a.folder, a.path || a.query || (a.number ? `#${a.number}` : a.title)].filter(Boolean).map(str).join(" · ") : "") || str(a.command || a.query || a.path || a.id || a.prompt) || (a.source ? `${str(a.source)} → ${str(a.destination)}` : "");
-  const file = ok && ["write_file", "append_file", "edit_file", "read_file"].includes(m._name) ? str(a.path) : ok && m._name === "rename_or_move" ? str(a.destination) : "";
+  const file = ok && ["write_file", "append_file", "edit_file", "read_file", "look_at_picture"].includes(m._name) ? str(a.path) : ok && m._name === "rename_or_move" ? str(a.destination) : "";
   const detail = m._name === "write_file" || m._name === "append_file" ? str(a.content) : m._name === "update_notes" ? str(a.notes) : str(m.content);
   return (
     <div className="pl-11">
@@ -327,6 +339,7 @@ function ToolCard({ m, onOpen }) {
           : <pre className="max-h-96 overflow-auto border-t border-zinc-100 bg-zinc-50 px-3 py-2 font-mono text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"><Long text={ok ? detail : str(m.content)} max={40000} /></pre>)}
       </div>
       {picture(m) && <div className="mt-2"><MadePicture m={m} onOpen={onOpen} /></div>}
+      {lookedAt(m) && <img src={pictureUrl(lookedAt(m))} alt={`What the model saw in ${str(a.path)}`} loading="lazy" onError={(e) => { e.target.hidden = true; }} className="mt-2 max-h-72 max-w-full rounded-xl" />}
     </div>
   );
 }

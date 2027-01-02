@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { isPicture, pictureUrl } from "./pictures.js";
 import { AlertTriangle, ArrowUp, AudioLines, Brain, Check, ChevronDown, FileText, Loader2, Mic, Paperclip, Square, Wrench, X, Zap } from "lucide-react";
 import { fmtSize } from "./messages.jsx";
 import { setPrefs, modelName } from "./store.js";
@@ -106,7 +107,7 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
                 <span key={f.id} title={f.error || f.path || f.name} className={`relative flex items-center gap-1.5 overflow-hidden rounded-lg border px-2.5 py-1 text-xs ${f.status === "error"
                   ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300" : "border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"}`}>
                   {f.status === "uploading" && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-accent-500 transition-all" style={{ width: `${f.pct || 0}%` }} />}
-                  {f.status === "uploading" ? <Loader2 size={12} className="animate-spin" /> : f.status === "error" ? <AlertTriangle size={12} /> : <FileText size={12} className="text-accent-500" />}
+                  {f.status === "uploading" ? <Loader2 size={12} className="animate-spin" /> : f.status === "error" ? <AlertTriangle size={12} /> : f.see ? <img src={pictureUrl(f.path)} alt="" className="-my-0.5 -ml-1.5 h-9 w-9 rounded object-cover" /> : <FileText size={12} className="text-accent-500" />}
                   <span className="max-w-[180px] truncate">{f.name}</span>
                   <span className="text-zinc-500">{f.status === "error" ? f.error : f.status === "uploading" ? `${f.pct || 0}% of ${fmtSize(f.size)}` : fmtSize(f.size)}</span>
                   <button onClick={() => onRemoveFile(f.id)} aria-label={`Remove ${f.name}`} className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 dark:hover:bg-zinc-700"><X size={11} /></button>
@@ -114,6 +115,7 @@ export function Composer({ s, draft, setDraft, prefs, info, used, taRef, onSend,
               ))}
             </div>
           )}
+          {info.sees === false && files.some((f) => isPicture(f.name)) && <p className="px-2 pb-2 text-xs text-amber-700 dark:text-amber-300">{modelName() || "This model"} can't see pictures. It can still use the file{info.engine ? ", or you can get a model marked “Sees pictures” in Get models" : ""}.</p>}
           <textarea ref={taRef} rows={1} value={draft} autoFocus aria-label="Message" onChange={(e) => { setDraft(e.target.value); setCaret(e.target.selectionStart); }} onSelect={(e) => setCaret(e.target.selectionStart)} onKeyDown={key}
             onPaste={(e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); onAddFiles(e.clipboardData.files); } }}
             placeholder={v.dictating ? (v.state === "starting" ? "Starting the microphone" : v.state === "writing" ? "Writing that down" : "Listening. Say something") : busy ? "Add to this while it works" : prefs.model && info.models?.length ? `Message ${modelName()}` : "Message"}

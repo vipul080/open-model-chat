@@ -26,6 +26,7 @@ export function cleanMessages(list) {
     if (m.role === "user") {
       const u = { role: "user", content: str(m.content) };
       if (typeof m._text === "string") u._text = m._text;
+      if (Array.isArray(m.pictures)) { const p = m.pictures.filter((x) => typeof x === "string"); if (p.length) u.pictures = p; }
       if (Array.isArray(m._files)) {
         const files = m._files.filter(isObj).map((f) => ({ name: str(f.name), path: str(f.path), size: Number(f.size) || 0 }));
         if (files.length) u._files = files;

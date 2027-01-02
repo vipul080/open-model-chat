@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { copyForModel, isPicture } from "./pictures.js";
+import { lookForNews } from "./news.js";
 import { AlertTriangle, ArrowDown, Box, Check, ChevronDown, Cpu, Loader2, Download, FileText, FolderOpen, FolderSearch, Globe, HardDrive, Lightbulb, MoreHorizontal, NotebookPen, PanelLeft, Pencil, SquarePen, Trash2, Upload } from "lucide-react";
 import { S, addChat, again, boot, branch, chatOf, decide, edit, newChat, newId, openChat, removeChat, rename, send, session, setPrefs, showVersion, steer, stop, switchModel, toast, undo, useStore } from "./store.js";
 import * as db from "./db.js";
@@ -42,6 +44,7 @@ const upload = (file, id, onProgress) => new Promise((ok, fail) => {
 export default function App() {
   useStore();
   useEffect(() => { boot(); }, []);
+  useEffect(() => { lookForNews(); const t = setInterval(lookForNews, 3600e3); return () => clearInterval(t); }, [S.info.app]);
   if (!S.ready) return null;
   return <Main s={session()} />;
 }
@@ -79,15 +82,16 @@ function Main({ s }) {
     text = text.trim();
     const done = s.files.filter((f) => f.status === "done");
     if ((!text && !done.length) || s.files.some((f) => f.status === "uploading")) return;
-    const list = done.map((f) => ({ name: f.name, path: f.path, size: f.size })), ask = text || `Please look at the attached file${done.length > 1 ? "s" : ""}.`;
+    const list = done.map((f) => ({ name: f.name, path: f.path, size: f.size })), seen = done.filter((f) => f.see).map((f) => f.see);
+    const ask = text || `Please look at the attached ${seen.length === done.length ? "picture" : "file"}${done.length > 1 ? "s" : ""}.`, pictures = seen.length ? { pictures: seen } : {};
     let content = text;
     if (done.length) {
       content = `${ask}\n\n[Attached files, saved in the workspace: ${done.map((f) => `${f.path} (${fmtSize(f.size)}${f.text ? "" : ", binary"})`).join(", ")}]`;
       if (!prefs.tools) for (const f of done) if (f.inline != null) content += `\n\n--- ${f.name} ---\n\`\`\`\n${f.inline}\n\`\`\``;
     }
     s.draft = ""; s.files = []; stick.current = true; stopDictating();
-    if (s.busy) steer(s, { id: newId(), content, text: ask, files: list });
-    else send(s, { role: "user", content, ...(list.length ? { _files: list, _text: ask } : {}) });
+    if (s.busy) steer(s, { id: newId(), content, text: ask, files: list, ...pictures });
+    else send(s, { role: "user", content, ...pictures, ...(list.length ? { _files: list, _text: ask } : {}) });
     redraw((n) => n + 1);
   };
   const startDictating = async () => {
@@ -105,7 +109,8 @@ function Main({ s }) {
       try {
         const inline = file.size <= INLINE_MAX ? await file.text().catch(() => null) : null;
         const j = await upload(file, id, (pct) => set({ pct }));
-        set({ status: "done", path: j.path, text: j.text, inline: j.text ? inline : null });
+        const see = isPicture(file.name) ? await copyForModel(file) : null;
+        set({ status: "done", path: j.path, see, text: j.text, inline: j.text ? inline : null });
       } catch (e) { set({ status: "error", error: String(e.message || e) }); }
     }
   }

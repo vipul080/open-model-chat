@@ -14,7 +14,7 @@ SUM_x86_64=f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0
 
 [ -f web/dist/index.html ] || { echo "Build the page first: (cd web && npm ci && npm run build)"; exit 1; }
 mkdir -p "$APP/Contents/MacOS" "$RES/app/web"
-cp app.py engine.py github.py hub.py osbits.py servers.py voice.swift LICENSE "$RES/app/"
+cp app.py engine.py github.py hub.py osbits.py pictures.py servers.py voice.swift LICENSE "$RES/app/"
 cp -R web/dist "$RES/app/web/dist"
 
 echo "Compiling $VERSION"

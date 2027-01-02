@@ -46,7 +46,7 @@ export function Starter({ onModels }) {
             <li key={m.kind} className={row}>
               <div className="min-w-0 flex-1 basis-48">
                 <div className="break-words font-medium">{m.id.split("/")[1].replace(/-GGUF$/, "").replace(/-/g, " ")}</div>
-                <div className="text-xs text-zinc-500">{m.kind === "uncensored" ? "Uncensored" : "Recommended"} · {m.text}</div>
+                <div className="text-xs text-zinc-500">{m.kind === "uncensored" ? "Uncensored" : "Recommended"} · {m.text}{m.option.sees ? " It can see pictures too." : ""}</div>
               </div>
               <button onClick={() => get(m)} disabled={!!busy} className={m.kind === "uncensored" ? plain : main}>{busy === m.id ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />} Download {gb(m.option.size)}</button>
             </li>))}</ul>

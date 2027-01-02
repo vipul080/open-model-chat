@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, CircleAlert, CircleCheck, CircleX, Download, ExternalLink, FolderOpen, Heart, Loader2, Pause, Play, Search, Trash2, X } from "lucide-react";
-import { S, switchModel, useStore } from "./store.js";
+import { Check, ChevronDown, CircleAlert, CircleCheck, CircleX, Download, ExternalLink, Eye, FolderOpen, Heart, Loader2, Pause, Play, Search, Trash2, X } from "lucide-react";
+import { S, checkNow, switchModel, toast, useStore } from "./store.js";
 import { Toasts } from "./ui.jsx";
 import { act, active, gb, refresh, search, useHub } from "./hub.js";
 
@@ -56,7 +56,7 @@ function Job({ j, onClose }) {
 }
 
 function Option({ m, o, jobs, free, onClose }) {
-  const mine = S.info.engine && o.have && S.info.choices?.find((c) => c.file === o.file && c.size === o.size);
+  const mine = S.info.engine && o.have && S.info.choices?.find((c) => c.file === o.file && c.size === (o.main ?? o.size));
   const [busy, setBusy] = useState(false);
   const job = jobs.find((j) => j.repo === m.id && j.label === o.label && j.size === o.size);
   const full = o.size > free - 5e9;
@@ -64,7 +64,7 @@ function Option({ m, o, jobs, free, onClose }) {
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-zinc-100 py-2.5 first:border-0 dark:border-zinc-800/70">
       <div className="min-w-0 flex-1 basis-52">
-        <div className="flex flex-wrap items-center gap-2 text-sm"><span className="break-all font-medium">{o.label}</span><span className="text-zinc-500">{gb(o.size)}</span>{m.best === o.key && <span className="rounded-full bg-accent-500/15 px-2 py-0.5 text-[11px] font-medium text-accent-700 dark:text-accent-300">Best for this computer</span>}</div>
+        <div className="flex flex-wrap items-center gap-2 text-sm"><span className="break-all font-medium">{o.label}</span><span className="text-zinc-500">{gb(o.size)}</span>{o.sees && <span className="inline-flex items-center gap-1 rounded-full bg-zinc-500/10 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300"><Eye size={11} /> Sees pictures</span>}{m.best === o.key && <span className="rounded-full bg-accent-500/15 px-2 py-0.5 text-[11px] font-medium text-accent-700 dark:text-accent-300">Best for this computer</span>}</div>
         <div className="text-xs text-zinc-500">{o.note}{full && !o.have ? ` Not enough disk space: ${gb(free)} is free.` : ""}</div>
       </div>
       <Badge kind={o.fit} />
@@ -106,6 +106,23 @@ function Model({ m, open, onOpen, jobs, free, onClose }) {
           {hidden > 0 && <button onClick={() => setAll(true)} className="py-1.5 text-xs font-medium text-accent-600 hover:underline dark:text-accent-400">Show {hidden} more that {hidden === 1 ? "is" : "are"} too big</button>}
         </div>
       )}
+    </li>
+  );
+}
+
+// The models on this computer, for the built-in engine: start one, or delete it to get the space back.
+function Mine({ c, onClose }) {
+  const [sure, setSure] = useState(false), [busy, setBusy] = useState(false);
+  const del = async () => { setBusy(true); if (await act({ do: "delete", model: c.id })) { toast(`${c.name} is deleted.`); await checkNow(); } setBusy(false); setSure(false); };
+  return (
+    <li className="rounded-xl border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1 basis-48"><div className="truncate text-sm font-medium" title={c.folder}>{c.name}</div><div className="text-xs text-zinc-500">{c.hint}{c.eyes ? " · sees pictures" : ""}</div></div>
+        <StartIt c={c} onClose={onClose} />
+        {!sure && <button onClick={() => setSure(true)} aria-label={`Delete ${c.name}`} title="Delete this model from your computer" className={plain}><Trash2 size={12} /></button>}
+      </div>
+      {sure && <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-xs"><span className="mr-auto">Delete {c.name} for good? This frees {gb(c.size)}. To use it again you'd have to download it again.</span>
+        <button onClick={() => setSure(false)} className={plain}>Keep it</button><button onClick={del} disabled={busy} className={btn + " bg-rose-600 text-white hover:bg-rose-700"}>{busy && <Loader2 size={12} className="animate-spin" />} Delete</button></div>}
     </li>
   );
 }
@@ -156,6 +173,7 @@ export function ModelsBox({ onClose }) {
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {S.info.engine && S.info.choices?.length > 0 && !ask.q && <section className="mb-5"><h3 className="mb-2 text-xs font-medium text-zinc-500">On this computer</h3><ul className="flex flex-col gap-2">{S.info.choices.map((c) => <Mine key={c.id} c={c} onClose={onClose} />)}</ul></section>}
           {hub.jobs.length > 0 && <section className="mb-5"><h3 className="mb-2 text-xs font-medium text-zinc-500">Downloads</h3><ul className="flex flex-col gap-2">{hub.jobs.map((j) => <Job key={j.id} j={j} onClose={onClose} />)}</ul></section>}
           {error ? <div role="alert" className="py-10 text-center text-sm text-zinc-500">{error}<div className="mt-3"><button onClick={() => setTurn(turn + 1)} className={plain}>Try again</button></div></div> : (
             <div aria-busy={busy} className={busy && got ? "opacity-60" : ""}>

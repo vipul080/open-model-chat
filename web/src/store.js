@@ -233,7 +233,7 @@ async function finish(s) {
   if (s.later.length) { // written as the reply was ending: goes out as the next message
     const items = s.later; s.later = [];
     const files = items.flatMap((x) => x.files || []);
-    send(s, { role: "user", content: items.map((x) => x.content).join("\n\n"), _text: items.map((x) => x.text).join("\n\n"), ...(files.length ? { _files: files } : {}) });
+    send(s, { role: "user", content: items.map((x) => x.content).join("\n\n"), ...(items.some((x) => x.pictures) ? { pictures: items.flatMap((x) => x.pictures || []) } : {}), _text: items.map((x) => x.text).join("\n\n"), ...(files.length ? { _files: files } : {}) });
   } else if (away) ping(s, "finished its reply");
 }
 export function stop(s) {
@@ -252,11 +252,11 @@ export async function steer(s, item) {
   s.pending = [...s.pending, item]; changed();
   const run = s.runId;
   let queued = false;
-  try { queued = (await (await post("/api/steer", { run_id: run, id: item.id, content: item.content })).json()).queued; } catch {}
+  try { queued = (await (await post("/api/steer", { run_id: run, id: item.id, content: item.content, pictures: item.pictures })).json()).queued; } catch {}
   if (queued || !s.pending.some((p) => p.id === item.id)) return;
   s.pending = s.pending.filter((p) => p.id !== item.id);
   if (s.busy) { s.later.push(item); changed(); }
-  else send(s, { role: "user", content: item.content, _text: item.text, ...(item.files.length ? { _files: item.files } : {}) });
+  else send(s, { role: "user", content: item.content, ...(item.pictures ? { pictures: item.pictures } : {}), _text: item.text, ...(item.files.length ? { _files: item.files } : {}) });
 }
 export function decide(s, allow, always) {
   const id = s.live?.approval?.id; if (!id) return;

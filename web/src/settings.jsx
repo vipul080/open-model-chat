@@ -5,6 +5,7 @@ import { Orb } from "./orb.jsx";
 import { VoiceSettings } from "./voicemode.jsx";
 import { ServerPicker } from "./servers.jsx";
 import { Toasts, keyName } from "./ui.jsx";
+import { VERSION, lookForNews } from "./news.js";
 
 const field = "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-accent-400 dark:border-zinc-700 dark:bg-zinc-950";
 const btn = "flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800";
@@ -105,6 +106,9 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
                 : <button onClick={() => setSure(true)} disabled={!S.chats.length} className={btn + " text-rose-600 dark:text-rose-400"}><Trash2 size={13} /> Delete all chats</button>}
             </div>
           </Section>
+          {info.app && <Section title="This app">
+            <Switch title="Tell me about new versions" hint={`You have version ${VERSION}. The app asks GitHub a few times a day, and sends nothing about you`} on={prefs.news !== false} set={(v) => { setPrefs({ news: v }); if (v) lookForNews(); }} />
+          </Section>}
           <Section title="Keyboard">
             <dl className="grid grid-cols-[1fr_auto] gap-y-1.5 text-sm">
               {[["Search chats", keyName("K")], ["New chat", keyName("O", true)], ["Show or hide the chat list", keyName("B")], ["Stop the reply", "Esc"], ["Use a saved prompt", "/"], ["Mention a file", "@"], ["Edit your last message", "↑ in an empty box"]].map(([a, b]) => (
