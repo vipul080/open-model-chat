@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds "Open Model Chat.app" and a .dmg into a new folder under mac/build.
 #   mac/build.sh                    for trying it out: uses the Python on this Mac
-#   mac/build.sh --with-python      for other people: puts Python for both kinds of Mac inside (downloads 46 MB)
+#   mac/build.sh --with-python      for other people: puts Python for both kinds of Mac and the model engine inside (downloads 64 MB)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION=$(sed -nE 's/^ *"version": *"([0-9.]+)".*/\1/p' web/package.json | head -1)
@@ -14,7 +14,7 @@ SUM_x86_64=f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0
 
 [ -f web/dist/index.html ] || { echo "Build the page first: (cd web && npm ci && npm run build)"; exit 1; }
 mkdir -p "$APP/Contents/MacOS" "$RES/app/web"
-cp app.py github.py hub.py servers.py voice.swift LICENSE "$RES/app/"
+cp app.py engine.py github.py hub.py osbits.py servers.py voice.swift LICENSE "$RES/app/"
 cp -R web/dist "$RES/app/web/dist"
 
 echo "Compiling $VERSION"
@@ -52,6 +52,7 @@ if [ "${1:-}" = "--with-python" ]; then
       --exclude "python/bin/pip*" --exclude "python/bin/idle*" --exclude "python/bin/pydoc*" --exclude "python/bin/2to3*" --exclude "python/bin/*-config"
   done
   HERE="$RES/python-$(uname -m)/bin/python$V"
+  "$HERE" -I -B desktop/parts.py mac-arm64 "$RES/app/engine"; chmod 755 "$RES/app/engine/llama-server"
   "$HERE" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash "$RES/python-arm64/lib" "$RES/python-x86_64/lib" "$RES/app" >/dev/null
 fi
 

@@ -11,6 +11,7 @@ import { SettingsBox } from "./settings.jsx";
 import { ModelsBox } from "./models.jsx";
 import { GitHubBox } from "./github.jsx";
 import { ServerPicker } from "./servers.jsx";
+import { Starter } from "./starter.jsx";
 import { Panel } from "./panel.jsx";
 import { Orb } from "./orb.jsx";
 import { VoiceMode } from "./voicemode.jsx";
@@ -180,12 +181,14 @@ function Main({ s }) {
         <header className="flex items-center gap-1.5 px-3 py-2">
           <button onClick={toggleList} aria-label="Show or hide the chat list" title={`Chat list (${keyName("B")})`} className={`${icon} ${prefs.sidebar ? "md:hidden" : ""}`}><PanelLeft size={18} /></button>
           <button onClick={() => newChat()} aria-label="New chat" title={`New chat (${keyName("O", true)})`} className={`${icon} ${prefs.sidebar ? "md:hidden" : ""}`}><SquarePen size={17} /></button>
-          {info.choices?.length ? <Menu label={`Model: ${info.starting || choice?.name || "none"}`} title="Choose a model" width="w-80" disabled={!!info.starting}
+          {info.choices?.length || (info.engine && !info.models?.length) ? <Menu label={`Model: ${info.starting || choice?.name || "none"}`} title="Choose a model" width="w-80" disabled={!!info.starting}
             className="flex max-w-[45vw] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-zinc-200/60 disabled:opacity-70 sm:max-w-xs dark:hover:bg-zinc-800"
-            button={info.starting ? <><Loader2 size={14} className="shrink-0 animate-spin text-zinc-500" /><span className="truncate">Starting {info.starting}…</span></> : <><span className="truncate">{choice?.name || "Choose a model"}</span><ChevronDown size={14} className="shrink-0 text-zinc-500" /></>}>
+            button={info.starting ? <><Loader2 size={14} className="shrink-0 animate-spin text-zinc-500" /><span className="truncate">Starting {info.starting}…</span></> : <><span className="truncate">{choice?.name || (info.engine && info.models?.length ? prefs.model : info.choices?.length ? "Choose a model" : "No model yet")}</span><ChevronDown size={14} className="shrink-0 text-zinc-500" /></>}>
             {(close) => <>
-              {info.choices.map((c) => <MenuItem key={c.id} title={c.name} hint={c.hint} on={c.id === info.choice} icon={c.id === info.choice ? Check : Cpu} onClick={() => { close(); if (c.id !== info.choice || !info.model_ready) switchModel(c); }} />)}
-              <p className="px-2.5 pb-1.5 pt-1 text-[11px] text-zinc-500">One model runs at a time. Switching closes the other one and takes up to a minute.</p>
+              {info.choices?.map((c) => <MenuItem key={c.id} title={c.name} hint={c.hint} on={c.id === info.choice} icon={c.id === info.choice ? Check : Cpu} onClick={() => { close(); if (c.id !== info.choice || !info.model_ready) switchModel(c); }} />)}
+              {info.engine && !info.choice && info.models?.map((m) => <MenuItem key={"at-" + m} title={m} hint="From the connected server" on={m === prefs.model} icon={m === prefs.model ? Check : Cpu} onClick={() => { setPrefs({ model: m }); close(); }} />)}
+              {info.engine && <MenuItem title="Get more models" icon={Download} onClick={() => { close(); setBox("models"); }} />}
+              {info.choices?.length > 0 && <p className="px-2.5 pb-1.5 pt-1 text-[11px] text-zinc-500">One model runs at a time. Switching closes the other one and takes up to a minute.</p>}
             </>}
           </Menu> : <Menu label={`Model: ${prefs.model || "none"}`} title={`Models from ${info.backend || "the model server"}`} width="w-72" disabled={!info.models?.length}
             className="flex max-w-[45vw] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold hover:bg-zinc-200/60 disabled:opacity-60 sm:max-w-xs dark:hover:bg-zinc-800"
@@ -193,7 +196,7 @@ function Main({ s }) {
             {(close) => info.models.map((m) => <MenuItem key={m} title={m} on={m === prefs.model} icon={m === prefs.model ? Check : Cpu} onClick={() => { setPrefs({ model: m }); close(); }} />)}
           </Menu>}
           <div className="min-w-0 flex-1 truncate text-center text-sm text-zinc-500">{chat?.title}</div>
-          {info.full_access && <div title="File tools can read and write anywhere on this computer." className="hidden items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 sm:flex dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"><HardDrive size={12} /> Full Mac access</div>}
+          {info.full_access && <div title="File tools can read and write anywhere on this computer." className="hidden items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 sm:flex dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"><HardDrive size={12} /> Full access</div>}
           <button onClick={() => setView(view?.tab === "files" ? null : { tab: "files", path: "." })} aria-label="Files" title="Files in the workspace" className={icon}><FolderOpen size={18} /></button>
           <button onClick={() => setView(view?.tab === "notes" ? null : { tab: "notes" })} aria-label="Notes" title="The model's notes for this chat" className={`relative ${icon}`}><NotebookPen size={17} />{s.notes && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-500" />}</button>
           <Menu label="Chat options" align="right" className={icon} button={<MoreHorizontal size={18} />}>
@@ -208,11 +211,11 @@ function Main({ s }) {
         {info.model_ready && (info.api || 1) < 2 && <Banner>The app was updated. Restart it to finish: until then, refreshing the page cuts off a running reply.</Banner>}
         {info.logged && <Banner>{info.shared ? "Your chats here are saved on the owner's computer, and the owner can read them." : "A copy of these chats is being saved in this computer's chat log."}</Banner>}
         {info.model_ready == null && <Banner>Can't reach the app. Your chats are safe; start it again to continue.</Banner>}
-        {info.model_ready === false && !empty && !info.starting && <Banner>Can't reach the model server{info.backend ? ` at ${info.backend}` : ""}. Start it to continue.</Banner>}
+        {info.model_ready === false && !empty && !info.starting && <Banner>{info.engine && !info.choice ? "No model is running. Choose one in the menu at the top." : <>Can't reach the model server{info.backend ? ` at ${info.backend}` : ""}. Start it to continue.</>}</Banner>}
 
         <main ref={scroller} onScroll={onScroll} className="relative min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-3xl px-4 pb-6 pt-4">
-            {empty ? <Empty onPick={sendNow} info={info} tools={prefs.tools} /> : (
+            {empty ? <Empty onPick={sendNow} info={info} tools={prefs.tools} onModels={() => setBox("models")} /> : (
               <div className="flex flex-col gap-5">
                 {items.map((x) => x.changes ? <Changes key={x.key} items={x.changes} busy={s.busy || !!s.undoing} on={on} /> : x.group
                   ? <StepGroup key={x.key} items={x.group} running={s.busy && x === items[items.length - 1]} on={on} />
@@ -247,21 +250,21 @@ function Main({ s }) {
 const hello = (h = new Date().getHours()) => (h < 5 ? "Up late?" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening");
 const Banner = ({ children }) => <div role="status" className="mx-auto mb-1 flex w-[calc(100%-2rem)] max-w-3xl items-center gap-2 rounded-xl bg-amber-50 px-3.5 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"><AlertTriangle size={14} className="shrink-0" /> <span>{children}</span></div>;
 
-function Empty({ onPick, info, tools }) {
-  const place = info.shared ? "your shared folder" : (info.workspace || "the workspace").replace(/^\/Users\/[^/]+/, "~");
+function Empty({ onPick, info, tools, onModels }) {
+  const place = info.shared ? "your shared folder" : (info.workspace || "the workspace").replace(/^(\/Users|\/home|[A-Za-z]:\/Users)\/[^/]+/, "~");
   return (
     <div className="flex flex-col items-center pt-[8vh] text-center">
       <Orb size={104} className="orb-calm mb-7" />
       <h1 className="font-display text-[2rem] font-semibold leading-tight">{hello()}</h1>
       <p className="mt-2 max-w-md text-sm text-zinc-500">
-        {!tools ? "I can talk, but not touch files, because Tools are off." : info.full_access ? <>I can work with files anywhere on this Mac. New files go in <span className="font-mono">{place}</span>.</>
+        {!tools ? "I can talk, but not touch files, because Tools are off." : info.full_access ? <>I can work with files anywhere on this computer. New files go in <span className="font-mono">{place}</span>.</>
           : <>I can make and edit files{info.commands !== false ? " and run commands" : ""} in <span className="break-all font-mono text-[13px] text-zinc-700 dark:text-zinc-300">{place}</span>.</>}
       </p>
       {info.servers && !info.starting && (info.model_ready === false || (info.model_ready && !info.models?.length)) && (
         <section aria-label="Connect a model" className="mt-5 w-full max-w-lg rounded-2xl border border-zinc-200 bg-white/80 p-5 text-left dark:border-zinc-800 dark:bg-zinc-900/80">
-          <h2 className="mb-1 font-display text-base font-semibold">Connect a model to start</h2>
-          <p className="mb-3 text-xs text-zinc-500">The model runs in a separate free program on your computer. Once one is open, it shows up here by itself.</p>
-          <ServerPicker start />
+          <h2 className="mb-1 font-display text-base font-semibold">{info.engine ? (info.choices?.length ? "Choose a model to start" : "Get a model to start") : "Connect a model to start"}</h2>
+          <p className="mb-3 text-xs text-zinc-500">{info.engine ? "It runs on this computer, free and private. You only download it once." : "The model runs in a separate free program on your computer. Once one is open, it shows up here by itself."}</p>
+          {info.engine ? <Starter onModels={onModels} /> : <ServerPicker start />}
         </section>)}
       {!info.servers && info.model_ready === false && !info.starting && <p className="mt-4 max-w-md rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">Can't reach a model server{info.backend ? <> at <span className="font-mono">{info.backend}</span></> : ""}. Start Ollama, LM Studio, llama.cpp or another compatible server.</p>}
       <div className="mt-8 grid w-full max-w-xl gap-2 sm:grid-cols-2">

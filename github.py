@@ -14,7 +14,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -23,6 +22,8 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
+
+import osbits
 
 SITE = os.environ.get("OMC_GITHUB", "https://github.com/")  # another place only for tests
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -64,7 +65,7 @@ def find_gh():
     named = os.environ.get("OMC_GH")
     if named:
         return named if os.access(named, os.X_OK) else None
-    for p in (shutil.which("gh"), "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"):
+    for p in (shutil.which("gh"), "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh", r"C:\Program Files\GitHub CLI\gh.exe"):
         if p and os.access(p, os.X_OK):
             return p
     return None
@@ -110,13 +111,13 @@ class GitHub:
     def _env(self, **more):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         return {**env, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1", "CLICOLOR": "0", "GIT_TERMINAL_PROMPT": "0",
-                "LC_ALL": "C", "BROWSER": "/usr/bin/true", **more}
+                "LC_ALL": "C", "BROWSER": "cmd.exe /c exit 0" if osbits.WINDOWS else "true", **more}
 
     def _run(self, cmd, data=None, timeout=60, env=None, limit=None, on_proc=None):
         """(exit code, output bytes, error text). Stops reading at `limit` bytes of output."""
         with tempfile.TemporaryFile() as err:
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
-                                 env=env or self._env(), start_new_session=True)
+                                 env=env or self._env(), **osbits.APART)
             if on_proc:
                 on_proc(p)
             late = threading.Timer(timeout, lambda: self._kill(p))
@@ -148,10 +149,7 @@ class GitHub:
 
     @staticmethod
     def _kill(p):
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        osbits.kill_tree(p, now=True)
 
     def _gh(self, *args, data=None, timeout=60):
         gh = find_gh()
@@ -205,7 +203,8 @@ class GitHub:
         if git == "/usr/bin/git" and sys.platform == "darwin" and subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True).returncode:
             git = None
         if not git:
-            raise GitHubError("Git isn't installed. On a Mac, open Terminal and run: xcode-select --install")
+            raise GitHubError("Git isn't installed. " + ("Open Terminal and run: xcode-select --install" if osbits.MAC else "Get it from git-scm.com, then open this app again." if osbits.WINDOWS
+                                                         else "Install the package called git, then open this app again."))
 
     def _git(self, folder, *args, data=None, timeout=60, ok=(0,), limit=None, on_proc=None, **env):
         gh = find_gh() or "gh"
@@ -284,7 +283,7 @@ class GitHub:
         self.cancel()
         self.sign_error = ""
         p = subprocess.Popen([gh, "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--skip-ssh-key", "--web"],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self._env(), start_new_session=True)
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self._env(), **osbits.APART)
         mine = self.signing = {"proc": p, "code": "", "url": "https://github.com/login/device"}
         got = threading.Event()
 
@@ -324,7 +323,7 @@ class GitHub:
     # ---------- folders ----------
     def show(self, p: Path) -> str:
         try:
-            return str(p.relative_to(self.workspace))
+            return p.relative_to(self.workspace).as_posix()
         except ValueError:
             return str(p)
 
@@ -366,7 +365,7 @@ class GitHub:
         for at, dirs, files in os.walk(folder):
             inner = Path(at) != folder and (".git" in dirs or ".git" in files)
             if inner:
-                rel = str(Path(at).relative_to(folder))
+                rel = Path(at).relative_to(folder).as_posix()
                 if not self._try(folder, "-c", f"core.excludesFile={self._never()}", "check-ignore", "--", rel):
                     raise GitHubError(f"There is another repository inside this folder ({rel}). Move it out first.")
                 dirs[:] = []
@@ -492,7 +491,8 @@ class GitHub:
                 self._git(None, "clone", "--quiet", "--no-recurse-submodules", "--template=", "--", f"{SITE}{repo}.git", str(part), timeout=1800, on_proc=on_proc)
                 part.rename(to)
             finally:
-                shutil.rmtree(part, ignore_errors=True)  # only what this download left behind
+                if part.exists():
+                    osbits.remove_tree(part)  # only what this download left behind
             return {"folder": self.show(to), "repo": repo, "new": True, "text": f"Saved a copy of {repo} in the folder {self.show(to)}."}
 
     def latest(self, folder: Path) -> str:
@@ -603,13 +603,13 @@ class GitHub:
             try:
                 return self._plan_save(folder, repo, fresh, private, default, branch, to, head, base, message, pull, str(a.get("pull_request_text") or "")[:20_000], me, tmp)
             except BaseException:
-                shutil.rmtree(tmp, ignore_errors=True)
+                osbits.remove_tree(tmp)
                 raise
 
     def _plan_save(self, folder, repo, fresh, private, default, branch, to, head, base, message, pull, pull_text, me, tmp):
         index, own = tmp / "index", folder / ".git" / "index"  # a copy, so that saying no leaves everything as it was
         if own.is_file():
-            shutil.copyfile(own, index)
+            shutil.copy2(own, index)  # with its date: Git needs that to notice an edit made in the same second
         git = lambda *args, **k: self._git(folder, *args, GIT_INDEX_FILE=str(index), **k)
         git("-c", f"core.excludesFile={self._never()}", "add", "-A", "--", ".", timeout=300)
         tree = git("write-tree").strip()
@@ -673,7 +673,7 @@ class GitHub:
             self._git(folder, "update-ref", f"refs/heads/{to}", new, *([head] if head and to == branch else []))
             if to != branch:
                 self._git(folder, "symbolic-ref", "HEAD", f"refs/heads/{to}")
-            shutil.copyfile(index, own)
+            shutil.copy2(index, own)
             self._git(folder, "update-ref", f"refs/remotes/origin/{to}", new)
             page = f"https://github.com/{repo}"
             if pull:
@@ -683,7 +683,7 @@ class GitHub:
                     return f"Saved to the branch {to} of {repo}, but the pull request couldn't be opened: {e}"
                 return f"Opened a pull request: {page}"
             return f"{'Made the ' + ('private' if private else 'public') + ' repository ' + repo + ' and saved' if fresh else 'Saved'} {len(files)} file{'s' if len(files) != 1 else ''} to {page} (branch {to})."
-        return Plan(show, do, lambda: shutil.rmtree(tmp, ignore_errors=True))
+        return Plan(show, do, lambda: osbits.remove_tree(tmp))
 
     def plan_post(self, a: dict) -> Plan:
         """A new issue, or a comment on an issue or pull request."""

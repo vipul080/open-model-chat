@@ -2,17 +2,33 @@
 
 A clean, local chat app for **any open-source model**, with tools that let the model **create, edit and move files and folders**, and **run commands** like `npm install`, when you ask it to.
 
-It works with any server that speaks the OpenAI chat API, so you can use it with whatever you already run: Ollama, LM Studio, llama.cpp, MLX, vLLM, LookAtMyQuant and others. Everything stays on your machine.
+The downloadable app has a model engine inside: pick a model, download it once, and chat. Everything stays on your computer. If you already run models with Ollama, LM Studio, llama.cpp, MLX, vLLM or another server that speaks the OpenAI chat API, it works with those too.
 
-## Download for Mac
+## Download
 
-**[Download Open Model Chat](https://github.com/vipul080/open-model-chat/releases/latest/download/Open-Model-Chat.dmg)** (macOS 12 or later, Apple Silicon and Intel). Nothing else to install: no Terminal, Python or Node.
+| | | For |
+|---|---|---|
+| **Windows** | **[Open-Model-Chat-Setup.exe](https://github.com/vipul080/open-model-chat/releases/latest/download/Open-Model-Chat-Setup.exe)** | Windows 10 and 11 |
+| **Mac** | **[Open-Model-Chat.dmg](https://github.com/vipul080/open-model-chat/releases/latest/download/Open-Model-Chat.dmg)** | macOS 12 or later |
+| **Linux** | **[.deb](https://github.com/vipul080/open-model-chat/releases/latest/download/Open-Model-Chat-linux-x64.deb)** for Ubuntu 24.04, Debian 13, Mint 22 or later, **[.tar.gz](https://github.com/vipul080/open-model-chat/releases/latest/download/Open-Model-Chat-linux-x64.tar.gz)** for others | 64-bit PCs. ARM: [.deb](https://github.com/vipul080/open-model-chat/releases/latest/download/Open-Model-Chat-linux-arm64.deb), [.tar.gz](https://github.com/vipul080/open-model-chat/releases/latest/download/Open-Model-Chat-linux-arm64.tar.gz) |
 
-1. Open the file and drag **Open Model Chat** to **Applications**.
-2. Open it. The first time, macOS says it can't check the app, because it isn't signed with a paid Apple developer account. Close that message, go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**. You only do this once.
-3. Connect a model. The model itself runs in a free program such as [Ollama](https://ollama.com/download) or [LM Studio](https://lmstudio.ai). Open one, get a model in it, and the app finds it by itself. Any other server can be entered under **Settings → Where the model runs**.
+Nothing else to install: no Terminal, Python, Node or Ollama.
 
-The app is built from this code [by GitHub](.github/workflows/mac-app.yml), not on someone's own computer. On Windows or Linux, or to change the code, see [Quick start](#quick-start).
+**The first time you open it**, your computer warns you, because the app isn't signed with a paid developer certificate:
+
+- **Windows** says "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **Mac**: drag the app to **Applications** and open it. Close the message, go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+- **Linux**: install the .deb with a double-click or `sudo apt install ./Open-Model-Chat-linux-x64.deb`. For the .tar.gz, unpack it and run `./open-model-chat`; `./add-to-menu.sh` puts it in your menu.
+
+**Then get a model.** The app suggests two that suit your computer, a regular and an uncensored one, and starts the one you choose when it has arrived. There are thousands more under **Get models**.
+
+Good to know:
+
+- The engine uses your graphics card through Metal or Vulkan, and your processor if there is none, which is slower. 8 GB of memory is enough for small models, 16 GB or more is better.
+- On a Mac, the engine needs Apple Silicon (M1 or later) and macOS 13.3. On an older one, connect Ollama or LM Studio.
+- On Windows and Linux, the window is made by Edge, Chrome, Chromium or Brave. Without one of those, the page opens in your normal browser, and **Quit** is in the app's menu icon.
+
+The apps are built from this code [by GitHub](.github/workflows/apps.yml), not on someone's own computer. To run or change the code yourself, see [Quick start](#quick-start).
 
 ## What it does
 
@@ -31,12 +47,14 @@ The app is built from this code [by GitHub](.github/workflows/mac-app.yml), not 
 - **Your own instructions**, saved prompts (type `/`), creativity, notifications and keyboard shortcuts
 - **Get models:** search Hugging Face in the app, see which versions should run on your computer, and download them with pause, resume and a checksum check
 - **GitHub:** connect your account, open your repositories in the chat, and save work back as a commit or pull request. [You see what would be sent first](#github)
+- **A model engine inside** (llama.cpp): download a model and chat, without another program. Or connect your own server
 - **Model menu** filled from whatever your server has loaded, or [switch between your own models](#switching-models) that don't fit in memory together
 - **File uploads:** attach with the paperclip, drag and drop, or paste; files stream to `uploads/` in the workspace with a progress bar (up to 50 GB each by default, never overwritten)
 - **File tools:** search, list, read (whole or in part), create folder, write, append, edit, rename/move, each shown as a card you can expand
 - **Commands:** runs shell commands in the workspace (installs, builds, dev servers in the background), and **asks you to Allow or Deny each one**
 - **⚡ Turbo mode:** one click to let commands run without asking
-- **Full-access mode (opt-in):** `--full-access` lets the file tools work anywhere on your computer, for local use only
+- **No limits** on the length of replies or the number of steps in the app, and any model you like
+- **Full computer access (opt-in):** lets the file tools work anywhere on your computer. In the app it's a switch under **Settings → What the model may do**; otherwise start it with `--full-access`
 - **Pictures:** connect an image generator and the model can make pictures in the chat (`--image-command`)
 - **Share with a friend:** password-protected guest mode with commands turned off, ready to put behind a tunnel
 - **Sandboxed file tools:** they only touch one workspace folder, and there is **no delete tool**
@@ -47,7 +65,7 @@ The app is built from this code [by GitHub](.github/workflows/mac-app.yml), not 
 
 ## Quick start
 
-This is for running it from the code. On a Mac you can [download the app](#download-for-mac) instead.
+This is for running it from the code. To just use it, [download the app](#download) instead.
 
 You need **Python 3.9+** and **Node 18+** (Node is only used to build the UI once).
 
@@ -87,7 +105,7 @@ By default it connects to Ollama at `http://127.0.0.1:11434/v1`, and the model c
 | `--port` | `OMC_PORT` | `8765` | UI port (always bound to `127.0.0.1`) |
 | `--password` | `OMC_PASSWORD` | none | Require this password (HTTP Basic auth, any username). For sharing through a tunnel |
 | `--no-commands` | `OMC_NO_COMMANDS=1` | off | Turn off the command tools; the model can only work with files |
-| `--max-steps` | `OMC_MAX_STEPS` | `200` | Most tool steps the model may take for one message (`0` = no limit; Stop always works) |
+| `--max-steps` | `OMC_MAX_STEPS` | `200` | Most tool steps the model may take for one message (`0` = no limit, as in the downloadable app; Stop always works) |
 | `--max-upload-gb` | `OMC_MAX_UPLOAD_GB` | `50` | Largest upload in GB (capped at 100 MB in `--password` mode) |
 | `--full-access` | `OMC_FULL_ACCESS=1` | off | File tools may read and write anywhere on this computer, not just the workspace. Refused together with `--password` |
 
@@ -162,10 +180,10 @@ Still: point `--workspace` at a folder you're comfortable letting a model write 
 
 Open **Get models** in the side panel to search [Hugging Face](https://huggingface.co) for GGUF or MLX models, or paste a model's link.
 
-- **Will it run here?** Each version is marked *Should run well*, *Tight fit* or *Too big*, from its file sizes and your computer's memory. It's an estimate. If your model server is Splash, the app also says whether it can load that type of model.
+- **Will it run here?** Each version is marked *Should run well*, *Tight fit* or *Too big*, from its file sizes and your computer's memory. It's an estimate. With the built-in engine or Splash, the app also says whether it can load that type of model.
 - **Downloads** run one at a time, can be paused, and go on after a dropped connection or a restart. Every file is checked against the checksum on Hugging Face. Only data files are downloaded, never code, and 5 GB of disk space is always kept free.
 - **Shared files** you already have from another version of the same model are used again instead of downloaded twice.
-- Models are saved in `~/Models`; change that with `--models-dir`. Start a new model in your model server to chat with it.
+- Models are saved in `~/Models`; change that with `--models-dir`. In the app, a new model shows up in the model menu. Otherwise start it in your model server.
 - Models that need you to accept terms or sign in can't be downloaded here. Guests (`--password`) can't search or download.
 
 ## GitHub
@@ -200,11 +218,19 @@ A quick tunnel's address changes every time it starts. [Tailscale](https://tails
 
 **Chat log.** By default a guest's chats stay in their own browser. `--chat-log FOLDER` keeps a readable copy of new messages and answers in a folder on your computer, one file per chat. The page then always shows a notice saying that the owner can read the chats, and a page that hasn't shown the notice yet can't send messages until it is refreshed. The folder must be outside the workspace.
 
-## The Mac app
+## The apps
 
-`mac/App.swift` is a window around the same page. It starts `app.py` with the Python inside the app and stops it on quit. Closing the window keeps a running reply going; the Dock icon brings the window back. **File → Choose Workspace Folder…** picks the folder the model works in (`~/OpenModelChat-Workspace` at first). Settings are kept in `~/Library/Application Support/Open Model Chat`. The app keeps its own chats, separate from the browser's: move them with **Settings → Export all** and **Import chats**.
+| | Made of | Try it |
+|---|---|---|
+| Mac | `mac/App.swift`, a window around the page | `mac/build.sh` |
+| Windows | `desktop/launcher.py`, an installer made with Inno Setup | `desktop/windows/build.ps1` |
+| Linux | `desktop/launcher.py`, a .deb and a .tar.gz | `desktop/linux/build.sh` |
 
-`mac/build.sh` builds a copy to try out, and `"…/Open Model Chat.app/Contents/MacOS/Open Model Chat" --self-test` checks that it works. To publish a version, raise `version` in `web/package.json` and push a tag such as `v3.2.0`.
+Each has Python and [llama.cpp](https://github.com/ggml-org/llama.cpp) inside, and starts `app.py --app FOLDER`. Settings and logs are in `%LOCALAPPDATA%\Open Model Chat` on Windows and `~/.local/share/open-model-chat` on Linux. Closing the window there stops the app. [GitHub](.github/workflows/apps.yml) installs and tries all of them before a version is published. To publish one, raise `version` in `web/package.json` and push a tag such as `v3.3.0`.
+
+To use the built-in engine from the code, point to your own llama.cpp: `OMC_ENGINE=$(which llama-server) python3 desktop/launcher.py`.
+
+On a Mac, closing the window keeps a running reply going; the Dock icon brings the window back. **File → Choose Workspace Folder…** picks the folder the model works in (`~/OpenModelChat-Workspace` at first). Settings are kept in `~/Library/Application Support/Open Model Chat`. The app keeps its own chats, separate from the browser's: move them with **Settings → Export all** and **Import chats**.
 
 ## Development
 
@@ -218,6 +244,13 @@ A colour theme is one line in `web/src/index.css` (two hues, a strength and a gr
 ```
 app.py          backend: tool loop, file and command tools, approvals, guest/password mode, streaming proxy, serves web/dist
 voice.swift     speech to text on a Mac, built and run by app.py when voice is used
+engine.py       the built-in engine: starts llama.cpp for a model in the models folder
+hub.py          finds and downloads models
+github.py       the GitHub connection
+osbits.py       what differs between macOS, Windows and Linux
+desktop/        the Windows and Linux apps
+mac/            the Mac app
+tests/check.py  checks files, commands, settings and the engine on any system
 run.sh          builds the UI on first run and after an update, then starts app.py
 web/src/        the React UI: store.js (chats and running replies), App.jsx (layout), and one file per part
 ```

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Download, Plus, Trash2, X } from "lucide-react";
-import { S, removeAll, setPrefs, toast, useStore } from "./store.js";
+import { S, checkNow, removeAll, setPrefs, toast, useStore } from "./store.js";
 import { Orb } from "./orb.jsx";
 import { VoiceSettings } from "./voicemode.jsx";
 import { ServerPicker } from "./servers.jsx";
@@ -23,8 +23,15 @@ const Section = ({ title, children }) => <section className="border-t border-zin
 
 export function SettingsBox({ prefs, info, onClose, onExportAll }) {
   const box = useRef(null);
-  const [sure, setSure] = useState(false);
+  const [sure, setSure] = useState(false), [free, setFree] = useState(false);
   useStore();
+  const access = async (full) => {
+    setFree(false);
+    try {
+      const r = await (await fetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ full }) })).json();
+      if (r.error) toast(r.error); else await checkNow();
+    } catch { toast("Can't reach the app."); }
+  };
   useEffect(() => { box.current.showModal(); }, []);
   const notify = async (on) => {
     if (on && Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted")
@@ -60,7 +67,14 @@ export function SettingsBox({ prefs, info, onClose, onExportAll }) {
             <Switch title="Enter sends the message" hint={prefs.enterSends ? "Shift+Enter starts a new line" : `Enter starts a new line, ${keyName("Enter")} sends`} on={prefs.enterSends} set={(v) => setPrefs({ enterSends: v })} />
             {typeof Notification !== "undefined" && <Switch title="Notify me when a reply is ready" hint="Or when the model needs your OK, while you're in another window" on={prefs.notify && Notification.permission === "granted"} set={notify} />}
           </Section>
-          {info.servers && <Section title="Where the model runs"><ServerPicker /></Section>}
+          {info.can_free && <Section title="What the model may do">
+            <Switch title="Full computer access" hint={info.full_access ? "It can open and change files anywhere on this computer" : "Now it can only open and change files in its workspace folder"} on={info.full_access} set={(v) => (v ? setFree(true) : access(false))} />
+            {free && !info.full_access && <div role="alert" className="mb-2 rounded-xl bg-amber-50 px-3.5 py-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">The model can then change or overwrite any file of yours, also by mistake. Keep a backup of what matters.
+              <div className="mt-2 flex gap-2"><button onClick={() => access(true)} className="rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700">Turn on</button><button onClick={() => setFree(false)} className={btn}>Not now</button></div></div>}
+            <Switch title="Turbo" hint={prefs.autoRun ? "Commands run without asking you" : "It asks you before each command"} on={!!prefs.autoRun} set={(v) => setPrefs({ autoRun: v })} />
+            <p className="mt-1 text-xs text-zinc-500">Replies and the number of steps have no limit. The Stop button always works.</p>
+          </Section>}
+          {info.servers && <Section title={info.engine ? "Another model program" : "Where the model runs"}>{info.engine && <p className="mb-2.5 text-xs text-zinc-500">Models you download here run inside this app. You can also use one that runs in Ollama, LM Studio or on a server.</p>}<ServerPicker /></Section>}
           <Section title="How the model answers">
             <label className="block text-sm" htmlFor="own">Your instructions</label>
             <p className="mb-1.5 text-xs text-zinc-500">Added to every chat, for example what you work on or how you like answers.</p>

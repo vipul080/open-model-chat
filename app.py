@@ -8,6 +8,7 @@ the workspace only after the user clicks Allow in the UI (or turns on auto-run).
 
 Python 3.9+ standard library only.
 """
+import _thread
 import argparse
 import atexit
 import base64
@@ -40,8 +41,10 @@ from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # also when Python is started in isolated mode
+import engine  # noqa: E402
 import github  # noqa: E402
 import hub  # noqa: E402
+import osbits  # noqa: E402
 import servers  # noqa: E402
 
 DIST = (HERE / "web" / "dist").resolve()
@@ -153,7 +156,7 @@ TOOLS = [
             "required": ["source", "destination"]}}},
     {"type": "function", "function": {
         "name": "run_command",
-        "description": "Run a shell command (zsh/bash) on the user's computer, inside the workspace. The user must approve each command. "
+        "description": f"Run a shell command ({osbits.SHELL}) on the user's computer, inside the workspace. The user must approve each command.{osbits.SHELL_HINT} "
                        "Use background=true for anything that keeps running, such as dev servers (npm run dev) or watchers; "
                        "it returns an id and the first output. Foreground commands time out after 5 minutes.",
         "parameters": {"type": "object", "properties": {
@@ -218,14 +221,14 @@ Rules:
 - Files the user attaches are saved in the uploads/ folder; read them with read_file when the user refers to them. read_file only returns the first 200 KB, so for big files read the start, or (if you can run commands) use head, tail, grep or a script.
 - After using tools, briefly tell the user what you did."""
     if CFG["full_access"]:
-        where = (f"You have FULL ACCESS to this Mac: file tools accept any path. Relative paths start in the workspace "
+        where = (f"You have FULL ACCESS to this computer: file tools accept any path. Relative paths start in the workspace "
                  f"({CFG['workspace']}); use absolute paths or ~/... for anything else. Home folder: {Path.home()}")
     else:
         where = f"All paths are relative to the workspace folder: {CFG['workspace']}"
     return f"""You are a helpful assistant running locally on the user's computer.
 You can work with files and folders, and run shell commands, using your tools, but ONLY when the user asks you to.
 {where}
-Commands run on the user's Mac inside the workspace, after the user approves each one.
+The computer runs {osbits.NAME}. Commands run on it with {osbits.SHELL}, inside the workspace, after the user approves each one.{osbits.SHELL_HINT}
 Rules:
 - Use tools only for what the user asked. Do not create, change or move anything they did not ask for.
 - Before editing an existing file, read it first.
@@ -274,11 +277,17 @@ SERVERS = None  # choosing the model server in the page (servers.py); only with 
 HUB = None  # the model finder (hub.py); stays off in password mode, so guests can't download anything
 
 
+def with_key(url):
+    return urllib.request.Request(url, headers={"Authorization": f"Bearer {CFG['api_key']}"} if CFG["api_key"] else {})
+
+
 def engine_name():
-    """The model server's own name if it gives one ("splash"), for checking which models it can load."""
+    """The model server's own name if it gives one ("splash"), for checking which models it can load. "built-in": ours."""
+    if isinstance(SWITCH, BuiltIn) and (SWITCH.engine.running() or not SERVERS.chosen):
+        return "built-in"
     try:
         root = CFG["base_url"].rstrip("/")
-        with urllib.request.urlopen((root if root.endswith("/v1") else root + "/v1") + "/models", timeout=3) as r:
+        with urllib.request.urlopen(with_key((root if root.endswith("/v1") else root + "/v1") + "/models"), timeout=3) as r:
             return str((json.load(r).get("data") or [{}])[0].get("owned_by") or "").lower()
     except Exception:
         return "splash" if shutil.which("splash") and not CFG["base_url"].startswith("http://127.0.0.1:11434") else ""
@@ -292,11 +301,11 @@ def context_size():
             root = CFG["base_url"].rstrip("/")
             root = root[:-3] if root.endswith("/v1") else root
             try:
-                with urllib.request.urlopen(root + "/props", timeout=3) as r:
+                with urllib.request.urlopen(with_key(root + "/props"), timeout=3) as r:
                     d = json.load(r)
                 n = (d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx")
             except urllib.error.HTTPError:  # not llama.cpp; Splash, vLLM and others list it with the model
-                with urllib.request.urlopen(root + "/v1/models", timeout=3) as r:
+                with urllib.request.urlopen(with_key(root + "/v1/models"), timeout=3) as r:
                     d = (json.load(r).get("data") or [{}])[0]
                 n = d.get("context_length") or d.get("max_model_len")
                 n = n if isinstance(n, int) and n > 0 else None
@@ -326,9 +335,9 @@ def safe_path(rel) -> Path:
 
 def show(p: Path) -> str:
     if p != CFG["workspace"] and CFG["workspace"] not in p.parents:
-        return str(p).replace(str(Path.home()), "~", 1)
+        return p.as_posix().replace(Path.home().as_posix(), "~", 1)
     r = p.relative_to(CFG["workspace"])
-    return "." if str(r) == "." else str(r)
+    return r.as_posix()
 
 
 def run_tool(name: str, args: dict) -> str:
@@ -368,7 +377,8 @@ def run_tool(name: str, args: dict) -> str:
             raise ToolError(f"{show(p)} is a folder")
         existed = p.exists()
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        with open(p, "w", encoding="utf-8", newline="") as f:  # the line ends exactly as given, also on Windows
+            f.write(content)
         return f"{'overwrote' if existed else 'created'} {show(p)} ({len(content.encode())} bytes)"
     if name == "append_file":
         p = safe_path(args.get("path"))
@@ -378,7 +388,7 @@ def run_tool(name: str, args: dict) -> str:
         if p.is_dir():
             raise ToolError(f"{show(p)} is a folder")
         p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "a", encoding="utf-8") as f:
+        with open(p, "a", encoding="utf-8", newline="") as f:
             f.write(content)
         return f"appended {len(content.encode())} bytes to {show(p)} (now {p.stat().st_size} bytes)"
     if name == "edit_file":
@@ -1079,14 +1089,7 @@ def read_log(path: Path) -> str:
         return ""
 
 
-def kill_tree(proc, sig=signal.SIGTERM):
-    try:
-        os.killpg(proc.pid, sig)
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+kill_tree = osbits.kill_tree
 
 
 def get_proc(pid):
@@ -1104,14 +1107,15 @@ def run_command(args: dict) -> str:
     if not cwd.is_dir():
         raise ToolError(f"{show(cwd)} is not a folder")
     env = {**os.environ, "NO_COLOR": "1", "FORCE_COLOR": "0"}
-    shell = os.environ.get("SHELL") or "/bin/sh"
+    env.pop("NoDefaultCurrentDirectoryInExePath", None)  # only for our own programs, see osbits.py
+    line = osbits.shell(cmd)
     if args.get("background") in (True, "true", "True", 1):
         LOG_DIR.mkdir(exist_ok=True)
         pid = uuid.uuid4().hex[:6]
         log = LOG_DIR / f"{pid}.log"
         with open(log, "wb") as f:
-            proc = subprocess.Popen([shell, "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=f,
-                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)
+            proc = subprocess.Popen(line, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f,
+                                    stderr=subprocess.STDOUT, env=env, **osbits.APART)
         PROCS[pid] = {"proc": proc, "log": log, "command": cmd}
         for _ in range(16):  # give servers a few seconds to print their URL
             time.sleep(0.5)
@@ -1119,8 +1123,8 @@ def run_command(args: dict) -> str:
                 break
         state = "still running" if proc.poll() is None else f"exited with code {proc.returncode}"
         return f"started in background, id {pid} ({state}). Output so far:\n{clip(read_log(log)) or '(none yet)'}"
-    proc = subprocess.Popen([shell, "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, start_new_session=True, env=env)
+    proc = subprocess.Popen(line, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, env=env, **osbits.APART)
     run = getattr(CUR, "run", None)
     if run:
         run.proc = proc
@@ -1129,7 +1133,7 @@ def run_command(args: dict) -> str:
     try:
         out, _ = proc.communicate(timeout=CMD_TIMEOUT)
     except subprocess.TimeoutExpired:
-        kill_tree(proc, signal.SIGKILL)
+        kill_tree(proc, now=True)
         out, _ = proc.communicate()
         raise ToolError(f"timed out after {CMD_TIMEOUT}s and was stopped. Use background=true for servers.\n"
                         + clip(out.decode("utf-8", "replace")))
@@ -1194,8 +1198,8 @@ def make_image(args: dict) -> str:
         free_model_memory()
         say("Making a picture…")
         proc = subprocess.Popen([CFG["image_command"], prompt, str(w), str(h), str(out)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True)
-        timer = threading.Timer(IMAGE_TIMEOUT, kill_tree, (proc, signal.SIGKILL))
+                                stderr=subprocess.STDOUT, **osbits.APART)
+        timer = threading.Timer(IMAGE_TIMEOUT, kill_tree, (proc, True))
         timer.daemon = True
         timer.start()
         tail = ""
@@ -1313,7 +1317,78 @@ class Switcher:
             IMAGE_LOCK.release()
 
 
+class BuiltIn(Switcher):
+    """The same menu, for the models in the models folder and the engine inside the app (engine.py)."""
+
+    def __init__(self, eng):
+        super().__init__("")
+        self.engine = eng
+
+    def ask(self, *args, timeout=15):
+        try:
+            if args[0] == "list":
+                return json.dumps(self.engine.models())
+            if args[0] == "current":
+                return self.engine.running()
+            self.engine.use(args[1])
+            CFG.update(base_url=self.engine.url, api_key=self.engine.key, model="")
+            return ""
+        except engine.EngineError as e:
+            raise ToolError(str(e))
+
+    def look(self):
+        d = super().look()
+        if not self.starting:
+            d["choice"] = self.now = self.engine.running()  # costs nothing, so always right
+        full = {m["id"]: m for m in self.engine.models()} if d["choices"] else {}
+        d["choices"] = [{**c, "folder": full[c["id"]]["folder"], "file": full[c["id"]]["file"], "size": full[c["id"]]["size"]} for c in d["choices"] if c["id"] in full]
+        return {**d, "switch_error": self.error or self.engine.crashed, "engine": True}
+
+    def busy(self):
+        return bool(self.starting or self.engine.running())
+
+    def resume(self):
+        """Open the model that was used last time."""
+        if any(m["id"] == self.engine.last for m in self.engine.models()):
+            try:
+                self.use(self.engine.last)
+            except ToolError:
+                pass
+
+    def arrived(self, job):
+        """A download has finished: if nothing else can answer yet, start with it."""
+        self.at = 0
+        m = next((m for m in self.engine.models() if m["folder"] == job["folder"]), None)
+        if not m or self.busy():
+            return
+        try:
+            if list_models():
+                return
+        except Exception:
+            pass
+        try:
+            self.use(m["id"])
+        except ToolError:
+            pass
+
+
 SWITCH = None
+APP_DIR = None     # the downloadable app's own folder, for its settings
+SEEN = {"at": time.time(), "paths": set()}  # when a page last asked for something, and what pages have asked for
+
+
+def freedom(full=None):
+    """Full computer access, switched on or off in Settings. Only in the downloadable app, and only by the person: the model has no tool for it."""
+    file = APP_DIR / "freedom.json"
+    if full is None:
+        try:
+            full = json.loads(file.read_text("utf-8")).get("full_access") is True
+        except (OSError, ValueError, AttributeError):
+            full = False
+    else:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"full_access": full}), "utf-8")
+    CFG["full_access"] = full
 
 
 def list_models():
@@ -1502,7 +1577,7 @@ def logged_emit(emit, chat_id):
 def answer(run, req):
     """Write one reply: ask the model, run the tools it calls, and repeat until it has nothing more to do."""
     emit = run.emit
-    history, model, effort = req["messages"], "" if SWITCH else req.get("model") or CFG["model"], req.get("effort") or "default"
+    history, model, effort = req["messages"], "" if SWITCH and not (isinstance(SWITCH, BuiltIn) and not SWITCH.busy()) else req.get("model") or CFG["model"], req.get("effort") or "default"
     use_tools, auto_run, chat_id = req.get("tools", True), bool(req.get("auto_run", False)), str(req.get("chat_id") or "")
     if CFG["chat_log"]:
         if req.get("log_notice") is not True:  # a page from before the log was turned on hasn't shown the notice
@@ -1778,7 +1853,7 @@ class Handler(BaseHTTPRequestHandler):
             while target.exists():
                 n += 1
                 target = folder / f"{stem} ({n}){suffix}"
-            os.rename(part, target)
+            os.replace(part, target)
         except Exception as e:
             part.unlink(missing_ok=True)
             try:
@@ -1800,6 +1875,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         query = parse_qs(url.query)
+        if url.path == "/api/app":  # for the window program: may it close everything?
+            working = any(not r.done for r in list(RUNS.values())) or bool(HUB and any(j["state"] in ("queued", "downloading", "checking") for j in HUB.jobs))
+            return self._json({"app": "open-model-chat", "idle": round(time.time() - SEEN["at"]), "working": working, "seen": sorted(SEEN["paths"])})
+        if url.path.startswith("/api/"):
+            SEEN["at"] = time.time()
+            if len(SEEN["paths"]) < 100:
+                SEEN["paths"].add(url.path)
         if url.path == "/api/run":  # a page that was refreshed or reopened picks its reply up again
             run = RUNS.get((query.get("id") or [""])[0])
             return self._follow(run) if run else self._json({"error": "not running"}, 404)
@@ -1817,17 +1899,21 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/notes":
             cid = (query.get("chat") or [""])[0]
             return self._json({"notes": read_notes(cid)})
-        if url.path in ("/api/hub/search", "/api/hub/downloads"):
+        if url.path in ("/api/hub/search", "/api/hub/downloads", "/api/hub/starters"):
             if not HUB:
                 return self._json({"error": "Model downloads are off here."}, 403)
             try:
                 if url.path.endswith("downloads"):
                     return self._json(HUB.status())
+                if url.path.endswith("starters"):
+                    return self._json({"models": HUB.starters(), **HUB.about()})
                 get = lambda k: (query.get(k) or [""])[0]
                 return self._json(HUB.search(get("q"), get("sort"), get("format")))
             except hub.HubError as e:
                 return self._json({"error": str(e)})
         if url.path == "/api/servers":
+            if SERVERS and isinstance(SWITCH, BuiltIn) and SWITCH.busy():
+                return self._json({**SERVERS.status(), "url": "", "known": True, "key": False})  # the one inside the app is in use
             return self._json(SERVERS.status()) if SERVERS else self._json({"error": "The model server can't be changed here."}, 403)
         if url.path in ("/api/github", "/api/github/repos", "/api/github/folders"):
             if not GITHUB:
@@ -1839,19 +1925,24 @@ class Handler(BaseHTTPRequestHandler):
             except github.GitHubError as e:
                 return self._json({"error": str(e)})
         if self.path == "/api/info":
-            for _ in range(2):
+            menu = SWITCH.look() if SWITCH else {}  # first: when this says a model has started, the rest must be about that one
+            models, ready, error = [], False, ""
+            none = isinstance(SWITCH, BuiltIn) and (SWITCH.starting or not (SWITCH.busy() or SERVERS.chosen or SERVERS.settled))
+            if none and not SWITCH.starting:  # no model yet. Look for other programs on the side: on Windows that takes seconds
+                threading.Thread(target=SERVERS.settle, daemon=True).start()
+            for _ in range(0 if none else 2):
                 try:
                     models, ready, error = list_models(), True, ""
                 except Exception as e:
                     models, ready, error = [], False, str(e)
-                if models or not SERVERS or not SERVERS.settle():
+                if models or not SERVERS or (isinstance(SWITCH, BuiltIn) and SWITCH.busy()) or not SERVERS.settle():
                     break
                 _N_CTX["at"] = 0.0
-            return self._json({**(SWITCH.look() if SWITCH else {}), "workspace": "" if CFG["password"] else str(CFG["workspace"]),
+            return self._json({**menu, "workspace": "" if CFG["password"] else CFG["workspace"].as_posix(), "system": osbits.NAME,
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
-                               "voice": voice_possible(), "hub": bool(HUB), "github": bool(GITHUB), "servers": bool(SERVERS), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"],
+                               "voice": voice_possible(), "hub": bool(HUB), "github": bool(GITHUB), "servers": bool(SERVERS), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"], "can_free": bool(APP_DIR),
                                "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
@@ -1940,11 +2031,25 @@ class Handler(BaseHTTPRequestHandler):
                 if not SERVERS:
                     return self._json({"error": "The model server can't be changed here."}, 403)
                 req = json.loads(self.rfile.read(min(65536, int(self.headers.get("Content-Length", 0)))))
+                if SWITCH and SWITCH.starting:
+                    return self._json({"error": f"{SWITCH.starting} is still starting. Try again in a moment."})
                 SERVERS.choose(req["url"], req.get("key"))
+                if isinstance(SWITCH, BuiltIn):
+                    SWITCH.engine.forget()
                 _N_CTX["at"] = 0.0
                 return self._json({"ok": True})
             except servers.ServerError as e:
                 return self._json({"error": str(e)})
+            except OSError as e:
+                return self._json({"error": f"The choice couldn't be saved ({e.strerror})."})
+            except Exception:
+                return self._json({"error": "bad request"}, 400)
+        if self.path == "/api/access":  # {"full": true | false}
+            try:
+                if not APP_DIR:
+                    return self._json({"error": "This is set when the app is started, with --full-access."}, 403)
+                freedom(json.loads(self.rfile.read(min(4096, int(self.headers.get("Content-Length", 0)))))["full"] is True)
+                return self._json({"ok": True})
             except OSError as e:
                 return self._json({"error": f"The choice couldn't be saved ({e.strerror})."})
             except Exception:
@@ -2066,7 +2171,7 @@ class Handler(BaseHTTPRequestHandler):
             dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("node_modules", "__pycache__", "venv"))
             for n in names:
                 seen += 1
-                rel = os.path.relpath(os.path.join(folder, n), ws)
+                rel = os.path.relpath(os.path.join(folder, n), ws).replace(os.sep, "/")
                 if not n.startswith(".") and all(w in rel.lower() for w in words):
                     found.append(rel)
             if seen > 50_000 or len(found) > 5000:
@@ -2172,29 +2277,25 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # the page stopped loading it
 
 
-def login_path():
-    """Programs started from the Dock don't get the PATH of a terminal, so npm, git or gh would be missing."""
-    try:
-        r = subprocess.run([os.environ.get("SHELL") or "/bin/zsh", "-lic", 'printf "\\n<<%s>>" "$PATH"'], capture_output=True, text=True, timeout=8,
-                           stdin=subprocess.DEVNULL, start_new_session=True)
-        found = re.findall(r"<<(/[^<>]*)>>", r.stdout)
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
-        found = []
-    have = (found[-1] if found else "").split(":") + os.environ.get("PATH", "").split(":") + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-    os.environ["PATH"] = ":".join(dict.fromkeys(p for p in have if p))
-
-
 def stop_with_parent():
-    """The Mac app holds the other end of our input open. When it goes away, also after a crash, so do we."""
+    """The app's window holds the other end of our input open. When it goes away, also after a crash, so do we."""
     def wait():
-        while os.read(0, 1024):
+        try:
+            while os.read(0, 1024):
+                pass
+        except OSError:
             pass
-        os.kill(os.getpid(), signal.SIGTERM)
+        _thread.interrupt_main(signal.SIGTERM)
     threading.Thread(target=wait, daemon=True).start()
 
 
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = not osbits.WINDOWS  # on Windows this would let two copies use one port
+    daemon_threads = True
+
+
 def main():
-    global GITHUB, HUB, SERVERS, SWITCH
+    global APP_DIR, GITHUB, HUB, SERVERS, SWITCH
     env = os.environ.get
     ap = argparse.ArgumentParser(description="Local chat UI with file tools for any OpenAI-compatible model server.")
     ap.add_argument("--backend", default=env("OMC_BACKEND", CFG["base_url"]),
@@ -2209,8 +2310,8 @@ def main():
     ap.add_argument("--full-access", action="store_true", default=env("OMC_FULL_ACCESS", "") == "1",
                     help="let the file tools read and write anywhere on this computer, not just the workspace "
                          "(local use only; refused together with --password)")
-    ap.add_argument("--max-steps", type=int, default=int(env("OMC_MAX_STEPS", "200")),
-                    help="most tool steps the model may take for one message (default 200; 0 = no limit)")
+    ap.add_argument("--max-steps", type=int, default=int(env("OMC_MAX_STEPS", "-1")),
+                    help="most tool steps the model may take for one message (default 200, or no limit in the downloadable app; 0 = no limit)")
     ap.add_argument("--max-upload-gb", type=float, default=float(env("OMC_MAX_UPLOAD_GB", "50")),
                     help="largest file you can upload, in GB (default 50; capped at 100 MB in --password mode)")
     ap.add_argument("--no-commands", action="store_true", default=env("OMC_NO_COMMANDS", "") == "1",
@@ -2223,14 +2324,14 @@ def main():
                     help="where models you download in the app are kept (default ~/Models)")
     ap.add_argument("--chat-log", default=env("OMC_CHAT_LOG", ""), metavar="FOLDER",
                     help="keep a readable copy of every chat in this folder (outside the workspace). Everyone using the page sees a notice about it.")
-    ap.add_argument("--app", default="", metavar="FOLDER", help="used by the Mac app: keep settings in this folder, choose the model server in the page, "
+    ap.add_argument("--app", default="", metavar="FOLDER", help="used by the downloadable app: keep settings in this folder, choose the model server in the page, "
                                                                "and stop when the program that started this one stops")
     a = ap.parse_args()
 
     CFG.update(base_url=a.backend.rstrip("/"), model=a.model, api_key=a.api_key, port=a.port,
                workspace=Path(a.workspace).expanduser().resolve(), password=a.password, commands=not a.no_commands,
                full_access=a.full_access, max_upload=int(a.max_upload_gb * 1024 ** 3),
-               max_steps=max(0, a.max_steps), image_command=str(Path(a.image_command).expanduser().resolve()) if a.image_command else None,
+               max_steps=a.max_steps if a.max_steps >= 0 else 0 if a.app else CFG["max_steps"], image_command=str(Path(a.image_command).expanduser().resolve()) if a.image_command else None,
                chat_log=Path(a.chat_log).expanduser().resolve() if a.chat_log else None)
     if CFG["full_access"] and CFG["password"]:
         sys.exit("--full-access can't be combined with --password: never give a shared copy access to the whole computer.")
@@ -2250,11 +2351,23 @@ def main():
         HUB = hub.Hub(Path(a.models_dir).expanduser().resolve(), engine_name)
         GITHUB = github.GitHub(CFG["workspace"])
     if a.app and not CFG["password"]:
-        SERVERS = servers.Servers(Path(a.app).expanduser().resolve() / "settings.json", CFG)
-        login_path()
+        APP_DIR = Path(a.app).expanduser().resolve()
+        SERVERS = servers.Servers(APP_DIR / "settings.json", CFG)
+        if not a.full_access:
+            freedom()
+        program = engine.find_program()
+        if program and not SWITCH:
+            SWITCH = BuiltIn(engine.Engine(program, HUB.folder, APP_DIR))
+        osbits.login_path()
+        osbits.find_certificates()
         stop_with_parent()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    srv = Server(("127.0.0.1", a.port), Handler)
+    if isinstance(SWITCH, BuiltIn):
+        HUB.on_done = SWITCH.arrived
+        threading.Thread(target=SWITCH.resume, daemon=True).start()
+        HUB.gpus = SWITCH.engine.devices
+        threading.Thread(target=lambda: setattr(HUB, "pc", hub.computer(HUB.gpus())), daemon=True).start()
     print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}"
           f"\n  files:     {'FULL ACCESS to this computer' if CFG['full_access'] else 'workspace only'}"
           f"\n  commands:  {'on' if CFG['commands'] else 'off'}\n  password:  {'required' if CFG['password'] else 'none (local only)'}"

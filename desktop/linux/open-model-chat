@@ -1,0 +1,4 @@
+#!/bin/sh
+# Starts Open Model Chat. Options: --quit, --self-test
+HERE=$(dirname "$(readlink -f "$0")")
+exec "$HERE/python/bin/python3" -I -B -X utf8 "$HERE/app/launcher.py" "$@"

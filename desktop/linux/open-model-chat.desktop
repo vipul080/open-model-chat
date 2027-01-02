@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Open Model Chat
+Comment=Chat with open models on your own computer
+Exec=@RUN@
+Icon=@ICON@
+Terminal=false
+Categories=Utility;
+StartupWMClass=open-model-chat
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit
+Exec=@RUN@ --quit

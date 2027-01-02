@@ -53,6 +53,7 @@ def models(url, key="", timeout=5):
 class Servers:
     def __init__(self, file: Path, cfg: dict):
         self.file, self.cfg, self.lock, self.looked = file, cfg, threading.Lock(), 0.0
+        self.settled = False  # one was found and is used, without anyone choosing it
         try:
             d = json.loads(file.read_text("utf-8"))
             self.chosen = {"url": tidy(d["backend"]), "key": str(d.get("api_key") or "")}
@@ -76,6 +77,7 @@ class Servers:
                 return False
             self.looked = time.time()
             found = next((s for s in self.find() if s["models"]), None)
+            self.settled = bool(found)
             if not found or found["url"] == self.cfg["base_url"]:
                 return False
             self.cfg.update(base_url=found["url"], api_key="", model="")

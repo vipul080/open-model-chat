@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, CircleAlert, CircleCheck, CircleX, Download, ExternalLink, FolderOpen, Heart, Loader2, Pause, Play, Search, Trash2, X } from "lucide-react";
-import { S, useStore } from "./store.js";
+import { S, switchModel, useStore } from "./store.js";
 import { Toasts } from "./ui.jsx";
 import { act, active, gb, refresh, search, useHub } from "./hub.js";
 
@@ -24,7 +24,13 @@ function left(j) {
   const s = (j.size - j.got) / j.speed;
   return s < 60 ? "less than a minute left" : s < 3600 ? `${Math.round(s / 60)} min left` : `${(s / 3600).toFixed(1)} hours left`;
 }
-function Job({ j }) {
+// With the built-in engine, a downloaded model can be started from here.
+function StartIt({ c, onClose, look }) {
+  if (!c) return null;
+  if (c.id === S.info.choice) return <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"><Check size={13} /> In use</span>;
+  return <button onClick={() => { switchModel(c); onClose(); }} disabled={!!S.info.starting} className={look || plain}><Play size={12} /> Chat with it</button>;
+}
+function Job({ j, onClose }) {
   const [sure, setSure] = useState(false);
   const pct = j.size ? Math.min(100, (100 * j.got) / j.size) : 0;
   const text = { queued: "Waiting for the one before it", downloading: [`${gb(j.got)} of ${gb(j.size)}`, j.speed ? `${(j.speed / 1e6).toFixed(j.speed < 1e7 ? 1 : 0)} MB/s` : "connecting…", left(j)].filter(Boolean).join(" · "),
@@ -38,6 +44,7 @@ function Job({ j }) {
         </div>
         {active(j) && <button onClick={() => act({ do: "pause", id: j.id })} className={plain}><Pause size={12} /> Pause</button>}
         {(j.state === "paused" || j.state === "failed") && <button onClick={() => act({ do: "resume", id: j.id })} className={plain}><Play size={12} /> Resume</button>}
+        {j.state === "done" && <StartIt c={S.info.engine && S.info.choices?.find((c) => c.folder === j.folder)} onClose={onClose} />}
         {j.state === "done" && <button onClick={() => act({ do: "reveal", id: j.id })} title={j.folder} className={plain}><FolderOpen size={12} /> Show folder</button>}
         {j.state === "done" ? <button onClick={() => act({ do: "remove", id: j.id })} aria-label="Take off this list" title="Take off this list. The model stays on your computer." className={plain}><X size={12} /></button>
           : sure ? <button onClick={() => act({ do: "remove", id: j.id })} onBlur={() => setSure(false)} autoFocus className={btn + " bg-rose-600 text-white hover:bg-rose-700"}>Delete what's downloaded</button>
@@ -48,7 +55,8 @@ function Job({ j }) {
   );
 }
 
-function Option({ m, o, jobs, free }) {
+function Option({ m, o, jobs, free, onClose }) {
+  const mine = S.info.engine && o.have && S.info.choices?.find((c) => c.file === o.file && c.size === o.size);
   const [busy, setBusy] = useState(false);
   const job = jobs.find((j) => j.repo === m.id && j.label === o.label && j.size === o.size);
   const full = o.size > free - 5e9;
@@ -60,14 +68,14 @@ function Option({ m, o, jobs, free }) {
         <div className="text-xs text-zinc-500">{o.note}{full && !o.have ? ` Not enough disk space: ${gb(free)} is free.` : ""}</div>
       </div>
       <Badge kind={o.fit} />
-      {o.have || job?.state === "done" ? <span className="inline-flex w-28 items-center justify-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"><Check size={13} /> You have it</span>
+      {mine ? <StartIt c={mine} onClose={onClose} /> : o.have || job?.state === "done" ? <span className="inline-flex w-28 items-center justify-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"><Check size={13} /> You have it</span>
         : job ? <span className="w-28 text-center text-xs text-zinc-500">{active(job) ? `${Math.floor((100 * job.got) / job.size)}%` : "Paused"}</span>
           : <button onClick={get} disabled={busy || full || m.gated} aria-label={`Download ${o.label}, ${gb(o.size)}`} className={btn + " w-28 justify-center bg-accent-600 text-white hover:bg-accent-700"}>{busy ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />} Download</button>}
     </li>
   );
 }
 
-function Model({ m, open, onOpen, jobs, free }) {
+function Model({ m, open, onOpen, jobs, free, onClose }) {
   const [all, setAll] = useState(false);
   const [who, name] = m.id.split("/");
   const shown = all ? m.options : m.options.filter((o) => o.fit !== "big" || o.have);
@@ -93,7 +101,7 @@ function Model({ m, open, onOpen, jobs, free }) {
             <a href={`https://huggingface.co/${m.id}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent-600 hover:underline dark:text-accent-400">Model page <ExternalLink size={11} /></a>
           </p>
           {m.gated && <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">You have to accept this model's terms on Hugging Face first, so it can't be downloaded here.</p>}
-          <ul className="mt-1">{shown.map((o) => <Option key={o.key} m={m} o={o} jobs={jobs} free={free} />)}</ul>
+          <ul className="mt-1">{shown.map((o) => <Option key={o.key} m={m} o={o} jobs={jobs} free={free} onClose={onClose} />)}</ul>
           {!m.options.length && <p className="py-2 text-xs text-zinc-500">No chat model files were found on this page.</p>}
           {hidden > 0 && <button onClick={() => setAll(true)} className="py-1.5 text-xs font-medium text-accent-600 hover:underline dark:text-accent-400">Show {hidden} more that {hidden === 1 ? "is" : "are"} too big</button>}
         </div>
@@ -148,18 +156,18 @@ export function ModelsBox({ onClose }) {
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {hub.jobs.length > 0 && <section className="mb-5"><h3 className="mb-2 text-xs font-medium text-zinc-500">Downloads</h3><ul className="flex flex-col gap-2">{hub.jobs.map((j) => <Job key={j.id} j={j} />)}</ul></section>}
+          {hub.jobs.length > 0 && <section className="mb-5"><h3 className="mb-2 text-xs font-medium text-zinc-500">Downloads</h3><ul className="flex flex-col gap-2">{hub.jobs.map((j) => <Job key={j.id} j={j} onClose={onClose} />)}</ul></section>}
           {error ? <div role="alert" className="py-10 text-center text-sm text-zinc-500">{error}<div className="mt-3"><button onClick={() => setTurn(turn + 1)} className={plain}>Try again</button></div></div> : (
             <div aria-busy={busy} className={busy && got ? "opacity-60" : ""}>
               {!got && <p className="py-10 text-center text-sm text-zinc-500">Looking for models that suit your computer…</p>}
-              <ul className="flex flex-col gap-2">{list.map((m) => <Model key={m.id} m={m} open={open === m.id} onOpen={() => setOpen(open === m.id ? "" : m.id)} jobs={hub.jobs} free={free} />)}</ul>
+              <ul className="flex flex-col gap-2">{list.map((m) => <Model key={m.id} m={m} open={open === m.id} onOpen={() => setOpen(open === m.id ? "" : m.id)} jobs={hub.jobs} free={free} onClose={onClose} />)}</ul>
               {got && !busy && !list.length && !cut && <p className="py-10 text-center text-sm text-zinc-500">No models found. Try fewer or different words.</p>}
               {got && cut > 0 && !link && <p className="py-3 text-center text-xs text-zinc-500">{cut} of {got.models.length} results {cut === 1 ? "is" : "are"} hidden because {cut === 1 ? "it" : "they"} won't run here. <button onClick={() => set({ runs: false })} className="font-medium text-accent-600 hover:underline dark:text-accent-400">Show {cut === 1 ? "it" : "them"}</button></p>}
               {got?.missing > 0 && !busy && <p className="py-1 text-center text-xs text-zinc-500">{got.missing} more couldn't be checked just now.</p>}
             </div>
           )}
         </div>
-        <p className="border-t border-zinc-200 px-5 py-2.5 text-[11px] text-zinc-500 dark:border-zinc-800">"Should run well" is an estimate from the file sizes and your memory. Downloads go to {hub.folder || got?.folder || "your models folder"}. To chat with a new model, start it in your model server.</p>
+        <p className="border-t border-zinc-200 px-5 py-2.5 text-[11px] text-zinc-500 dark:border-zinc-800">"Should run well" is an estimate from the file sizes and your memory. Downloads go to {hub.folder || got?.folder || "your models folder"}. {S.info.engine ? "A new model shows up in the model menu by itself." : "To chat with a new model, start it in your model server."}</p>
       </div>
     </dialog>
   );

@@ -206,7 +206,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         const get = async (p) => (await fetch(p)).json(), info = await get("/api/info"), hub = await get("/api/hub/search?q=qwen3&sort=downloads&format=gguf").catch((e) => ({ error: String(e) }));
         const gh = await get("/api/github"), servers = await get("/api/servers");
         return JSON.stringify({ title: document.title, sidebar: !!document.querySelector("nav"), box: !!document.querySelector("textarea"), connect: document.body.innerText.includes("Connect a model"),
-          app: info.servers, github: gh.installed, voice: info.voice, secure: isSecureContext, mic: !!navigator.mediaDevices?.getUserMedia, chats: !!indexedDB, servers: servers.found.map((f) => f.name),
+          app: info.servers, engine: info.engine || false, github: gh.installed, voice: info.voice, secure: isSecureContext, mic: !!navigator.mediaDevices?.getUserMedia, chats: !!indexedDB, servers: servers.found.map((f) => f.name),
           models_found: hub.models?.length || 0, hub_error: hub.error || "" });
         """
         web.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { r in
@@ -216,7 +216,11 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             case .success(let v):
                 let text = v as? String ?? "", d = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
                 print(text)
-                let good = ["sidebar", "box", "app", "secure", "mic", "chats"].allSatisfy { d[$0] as? Bool == true } && (d["models_found"] as? Int ?? 0) > 0
+                var needed = ["sidebar", "box", "app", "secure", "mic", "chats"]
+                #if arch(arm64)
+                if FileManager.default.fileExists(atPath: Bundle.main.resourceURL!.appendingPathComponent("app/engine/llama-server").path) { needed.append("engine") }
+                #endif
+                let good = needed.allSatisfy { d[$0] as? Bool == true } && (d["models_found"] as? Int ?? 0) > 0
                 self.stopServer()
                 let gone = kill(pid, 0) != 0
                 print(good && gone ? "SELF-TEST OK" : "SELF-TEST FAILED\(gone ? "" : ": the inner part kept running")"); exit(good && gone ? 0 : 1)

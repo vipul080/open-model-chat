@@ -9,8 +9,6 @@ import os
 import platform
 import re
 import shutil
-import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -19,6 +17,8 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import osbits
 
 SITE = os.environ.get("OMC_HUB", "https://huggingface.co").rstrip("/")
 AGENT = {"User-Agent": "open-model-chat"}
@@ -36,6 +36,13 @@ NOT_CHAT = {"text-to-image", "image-to-image", "text-to-video", "image-to-video"
 SPLASH = {"qwen4exp": [(50, 60), (170, 185)], "qwen35": [(26, 29)], "qwen35moe": [(33, 37), (118, 126)], "muse-glimmer": [(27, 31)],
           "inkling2_loop": [(25, 28)], "nemochonk": [(90, 100)], "flint": [(38, 42)]}
 SPLASH.update({"qwen4_moe": SPLASH["qwen4exp"], "qwen3_5": SPLASH["qwen35"], "qwen3_5_moe": SPLASH["qwen35moe"], "muse_glimmer": SPLASH["muse-glimmer"]})
+# First models to suggest, from big to small; the first one that runs well here is shown.
+STARTERS = [("recommended", "Good at most things: questions, writing, coding.",
+             ["unsloth/Qwen3.6-35B-A3B-GGUF", "unsloth/Qwen3.5-9B-GGUF", "unsloth/Qwen3.5-4B-GGUF", "unsloth/Qwen3.5-2B-GGUF", "unsloth/Qwen3.5-0.8B-GGUF"]),
+            ("uncensored", "Answers without refusing.",
+             ["HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive", "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive",
+              "HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive", "HauhauCS/Qwen3.5-2B-Uncensored-HauhauCS-Aggressive"])]
+STARTER_SIZES = ["Q4_K_M", "Q4_K_P", "Q4_K_XL", "Q4_K_S", "IQ4_XS", "IQ4_M"]
 MIXTURE = re.compile(r"moe|qwen4exp|inkling2|nemochonk|mixtral|deepseek", re.I)
 
 
@@ -103,28 +110,28 @@ def options(info):
 
 
 # ---------- this computer ----------
-def _sysctl(name):
-    try:
-        return subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-def computer():
-    """Memory, and how much of it a model can have. The Mac's normal limit is used, even if it's raised until the next restart."""
-    try:
-        ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    except (ValueError, OSError, AttributeError):
-        ram = int(_sysctl("hw.memsize") or 0)
-    mac = sys.platform == "darwin" and platform.machine() == "arm64"
-    share = (2 / 3 if ram <= 36 * 1024 ** 3 else 3 / 4) if mac else 0.75
-    return {"name": (_sysctl("machdep.cpu.brand_string") if sys.platform == "darwin" else platform.machine()) or "This computer", "ram": ram, "room": int(ram * share)}
+def computer(gpus=()):
+    """Memory, and how much of it a model can have. On a Mac its normal limit is used, even if it's raised until the next restart.
+    gpus: [(name, bytes)] from the built-in engine. Elsewhere a model can also sit in the graphics card's own memory."""
+    ram = osbits.memory()
+    share = (2 / 3 if ram <= 36 * 1024 ** 3 else 3 / 4) if osbits.MAC and platform.machine() == "arm64" else 0.75
+    room, name = int(ram * share), osbits.chip()
+    if gpus and not osbits.MAC:
+        big = max(gpus, key=lambda g: g[1])
+        room, name = max(room, int(big[1] * 0.92)), f"{name} · {big[0]}"
+    return {"name": name, "ram": ram, "room": room, "slow": not osbits.MAC and not gpus}
 
 
 def supported(engine, arch, params, kind):
     """Can the model server load this type? -> (yes | no | unknown, why)"""
     if kind in NOT_CHAT:
         return "no", "This isn't a chat model."
+    if engine == "built-in":
+        if arch == "mlx":
+            return "no", "This is in Apple's MLX format. Look for a GGUF version instead."
+        from engine import TYPES
+        return (("yes", "The engine in this app can run this type.") if arch in TYPES else ("no", "The engine in this app can't run this type of model.") if arch
+                else ("unknown", "The page doesn't say what type of model this is, so it may not run."))
     if engine != "splash":
         return "unknown", "Check that your model server can load this type."
     if not arch:
@@ -147,8 +154,8 @@ def fit(option, pc, engine, arch, name, params):
     if room <= 0:
         return "unknown", "This computer's memory couldn't be read."
     if main <= room:
-        slow = not mixture and main > 8 * GB
-        return "good", "Fits in memory." + (" It uses all of itself for every word, so expect it to be slow for its size." if slow else "")
+        slow = not mixture and main > (3 if pc.get("slow") else 8) * GB
+        return "good", "Fits in memory." + (" This computer has no graphics chip the engine can use, so expect it to be slow." if slow and pc.get("slow") else " It uses all of itself for every word, so expect it to be slow for its size." if slow else "")
     held = room / main
     if mixture and engine == "splash":
         pct = f"About {int(held * 100)}% fits in memory. The rest is read from the SSD"
@@ -166,6 +173,8 @@ class Hub:
     def __init__(self, folder: Path, engine):
         self.folder, self.engine, self.lock = folder, engine, threading.RLock()
         self.pc, self.turn, self.jobs, self.stops = computer(), threading.Semaphore(1), [], {}
+        self.on_done = lambda job: None
+        self.gpus = lambda: ()  # the built-in engine knows these; asking takes a second the first time
         try:
             for j in json.loads((folder / STATE).read_text()):
                 if j["state"] in ("queued", "downloading", "checking"):
@@ -209,12 +218,13 @@ class Hub:
         gguf, config = d.get("gguf") or {}, d.get("config") or {}
         arch = gguf.get("architecture") or config.get("model_type") or ""
         params = gguf.get("total") or (d.get("safetensors") or {}).get("total") or 0
-        can, why = supported(engine, arch, params, d.get("pipeline_tag"))
-        out, best = [], None
-        for o in options(d):
+        every, out, best = options(d), [], None
+        can, why = supported(engine, "mlx" if engine == "built-in" and every and every[0]["key"] == "mlx" else arch, params, d.get("pipeline_tag"))
+        for o in every:
             state, note = fit(o, self.pc, engine, arch, repo, params)
             names = {(f["path"].split("/")[-1], f["size"]) for f in o["files"]}
-            out.append({"key": o["key"], "label": o["label"], "size": o["size"], "fit": state, "note": note, "have": any(names <= h for h in have)})
+            out.append({"key": o["key"], "label": o["label"], "size": o["size"], "fit": state, "note": note, "file": o["files"][0]["path"].split("/")[-1],
+                        "have": any(names <= h for h in have)})
             if state == "good":
                 best = o["key"]  # sorted by size: the largest that runs well
         if not best:
@@ -239,6 +249,31 @@ class Hub:
                 continue
             if files:
                 found.append(files)
+        return found
+
+    def starters(self):
+        """A good first model for this computer, and one without refusals: [{kind, text, id, option: the version to get}]."""
+        self.pc = computer(self.gpus())
+        have, engine = self.installed(), self.engine()
+
+        def one(repo):
+            try:
+                return self.describe(repo, engine, have)
+            except HubError:
+                return None
+        with ThreadPoolExecutor(8) as pool:
+            known = dict(zip([r for _, _, rs in STARTERS for r in rs], pool.map(one, [r for _, _, rs in STARTERS for r in rs])))
+        if not any(known.values()):
+            raise HubError("Hugging Face can't be reached. Check your internet connection.")
+        found = []
+        for kind, text, repos in STARTERS:
+            for m in (known[r] for r in repos):
+                if not m or m["support"] == "no" or m["gated"]:
+                    continue
+                o = next((o for want in STARTER_SIZES for o in m["options"] if want == o["label"].upper().split("-")[-1] and o["fit"] == "good"), None)
+                if o and not (self.pc.get("slow") and o["size"] > 3.2 * GB and not MIXTURE.search(m["id"] + ("moe" if "-A3B" in m["id"] or "-A4B" in m["id"] else ""))):
+                    found.append({"kind": kind, "text": text, "id": m["id"], "option": o})
+                    break
         return found
 
     # ---------- downloads ----------
@@ -342,7 +377,7 @@ class Hub:
         folder = self.job(jid)["folder"]
         if not os.path.isdir(folder):
             raise HubError("That folder is no longer there.")
-        subprocess.run(["open", folder] if sys.platform == "darwin" else ["xdg-open", folder], timeout=10, check=False)
+        osbits.reveal(folder)
 
     def _run(self, job, stop):
         awake = None
@@ -354,8 +389,7 @@ class Hub:
                 if stop.is_set():
                     return
                 job["state"] = "downloading"
-                if sys.platform == "darwin":  # the Mac stays awake while this runs
-                    awake = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+                awake = osbits.stay_awake()
                 folder = Path(job["folder"])
                 folder.mkdir(parents=True, exist_ok=True)
                 before = 0
@@ -366,6 +400,7 @@ class Hub:
                     job["got"] = before
                     self._save()
                 job.update(state="done", speed=0, got=job["size"])
+                threading.Thread(target=self.on_done, args=(job,), daemon=True).start()
             except HubError as e:
                 if not stop.is_set():
                     job.update(state="failed", error=str(e), speed=0)
@@ -374,8 +409,7 @@ class Hub:
                     job.update(state="failed", error=f"The download stopped ({getattr(e, 'strerror', None) or e}).", speed=0)
             finally:
                 if awake:
-                    awake.terminate()
-                    awake.wait()
+                    awake()
                 self.turn.release()
                 self._save()
 
@@ -445,7 +479,7 @@ class Hub:
             part.unlink(missing_ok=True)
             job["got"] = before
             raise HubError(f"{target.name} arrived damaged and was removed. Press Resume to get it again.")
-        os.rename(part, target)
+        os.replace(part, target)
         f["made"] = True
         job["state"] = "downloading"
         return True
