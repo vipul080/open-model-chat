@@ -9,6 +9,7 @@ import { Composer } from "./composer.jsx";
 import { SearchBox, Sidebar } from "./sidebar.jsx";
 import { SettingsBox } from "./settings.jsx";
 import { ModelsBox } from "./models.jsx";
+import { GitHubBox } from "./github.jsx";
 import { Panel } from "./panel.jsx";
 import { Orb } from "./orb.jsx";
 import { VoiceMode } from "./voicemode.jsx";
@@ -170,7 +171,7 @@ function Main({ s }) {
       )}
       {phoneList && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setPhoneList(false)} />}
       <div className={`${phoneList ? "fixed inset-y-0 left-0 z-40 block" : "hidden"} ${prefs.sidebar ? "md:relative md:z-20 md:block" : "md:hidden"}`}>
-        <Sidebar chats={chats} active={s.id} info={info} onClose={toggleList} onSearch={() => { setPhoneList(false); setBox("search"); }} onSettings={() => { setPhoneList(false); setBox("settings"); }} onModels={() => { setPhoneList(false); setBox("models"); }}
+        <Sidebar chats={chats} active={s.id} info={info} onClose={toggleList} onSearch={() => { setPhoneList(false); setBox("search"); }} onSettings={() => { setPhoneList(false); setBox("settings"); }} onModels={() => { setPhoneList(false); setBox("models"); }} onGitHub={() => { setPhoneList(false); setBox("github"); }}
           onImport={importFiles} after={() => { setPhoneList(false); taRef.current?.focus(); }} />
       </div>
 
@@ -231,8 +232,13 @@ function Main({ s }) {
       {voice.open && <VoiceMode s={s} onSettings={() => setBox("settings")} />}
       {box === "search" && <SearchBox onClose={() => { setBox(""); taRef.current?.focus(); }} />}
       {box === "models" && <ModelsBox onClose={() => setBox("")} />}
+      {box === "github" && <GitHubBox onClose={() => setBox("")} onChat={(folder, repo) => {
+        newChat(); setBox("");
+        const c = session(); c.draft = `In the folder ${folder} (my GitHub repository ${repo}), `;
+        redraw((n) => n + 1); setTimeout(() => { const t = taRef.current; t?.focus(); t?.setSelectionRange(c.draft.length, c.draft.length); }, 50);
+      }} />}
       {box === "settings" && <SettingsBox prefs={prefs} info={info} onClose={() => setBox("")} onExportAll={exportAll} />}
-      {box !== "models" && box !== "settings" && <Toasts list={S.toasts} />}
+      {!["models", "settings", "github"].includes(box) && <Toasts list={S.toasts} />}
     </div>
   );
 }

@@ -1,10 +1,11 @@
 import React, { memo, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, GitBranch, Image as ImageIcon, ListTree, MoveRight,
+  AlertTriangle, Brain, Check, ChevronLeft, ChevronRight, FileDiff, FilePen, FilePlus2, FileText, FolderPlus, Github, GitBranch, Image as ImageIcon, ListTree, MoveRight,
   NotebookPen, Pencil, Redo2, RefreshCw, ScrollText, Search, Square, Terminal, Undo2, Volume2, VolumeX, Wrench, X,
 } from "lucide-react";
 import { CopyText, LiveMarkdown, Markdown } from "./markdown.jsx";
 import { Orb } from "./orb.jsx";
+import { GitHubApproval } from "./github.jsx";
 import { readAloud, useVoice } from "./voice.js";
 import { byFile, shown, splitThink } from "./history.js";
 
@@ -23,6 +24,10 @@ const TOOL_META = {
   run_command: { icon: Terminal, label: "Ran", fail: "Command failed" },
   command_output: { icon: ScrollText, label: "Checked output", fail: "Couldn't check output" },
   make_image: { icon: ImageIcon, label: "Made a picture", fail: "Couldn't make a picture" },
+  github_look: { icon: Github, label: "Looked on GitHub", fail: "Couldn't look on GitHub" },
+  github_get: { icon: Github, label: "Got from GitHub", fail: "Couldn't get it from GitHub" },
+  github_save: { icon: Github, label: "Saved to GitHub", fail: "Not saved to GitHub" },
+  github_post: { icon: Github, label: "Posted on GitHub", fail: "Not posted on GitHub" },
   stop_command: { icon: Square, label: "Stopped", fail: "Couldn't stop" },
 };
 const ACT = "flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-800 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-300";
@@ -245,6 +250,7 @@ export function LiveTurn({ live, since, onDecide, onPreview }) {
 
 export function ApprovalCard({ ev, onDecide }) {
   const a = ev.args || {};
+  if (a.plan) return <GitHubApproval plan={a.plan} onDecide={onDecide} />;
   return (
     <div className="pl-11">
       <div role="alertdialog" aria-label="Allow this command?" className="overflow-hidden rounded-xl border border-amber-300 bg-amber-50/60 text-sm shadow-sm dark:border-amber-800/70 dark:bg-amber-950/30">
@@ -295,7 +301,7 @@ function ToolCard({ m, onOpen }) {
   const [open, setOpen] = useState(false);
   const meta = TOOL_META[m._name] || { icon: Wrench, label: m._name || "Tool" }, Icon = meta.icon;
   const ok = m._ok ?? !String(m.content).startsWith("Error"), a = m._args || {};
-  const target = str(a.command || a.query || a.path || a.id || a.prompt) || (a.source ? `${str(a.source)} → ${str(a.destination)}` : "");
+  const target = (/^github_/.test(m._name || "") ? [a.repo || a.folder, a.path || a.query || (a.number ? `#${a.number}` : a.title)].filter(Boolean).map(str).join(" · ") : "") || str(a.command || a.query || a.path || a.id || a.prompt) || (a.source ? `${str(a.source)} → ${str(a.destination)}` : "");
   const file = ok && ["write_file", "append_file", "edit_file", "read_file"].includes(m._name) ? str(a.path) : ok && m._name === "rename_or_move" ? str(a.destination) : "";
   const detail = m._name === "write_file" || m._name === "append_file" ? str(a.content) : m._name === "update_notes" ? str(a.notes) : str(m.content);
   return (

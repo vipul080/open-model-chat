@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # also when Python is started in isolated mode
+import github  # noqa: E402
 import hub  # noqa: E402
 
 DIST = (HERE / "web" / "dist").resolve()
@@ -187,7 +188,7 @@ def active_tools():
     off = set() if CFG["commands"] else {"run_command", "command_output", "stop_command"}
     if not CFG["image_command"]:
         off.add("make_image")
-    return [t for t in TOOLS if t["function"]["name"] not in off]
+    return [t for t in TOOLS if t["function"]["name"] not in off] + (github.TOOLS if GITHUB and GITHUB.ready() else [])
 
 
 IMAGE_RULE = ("\n- When the user asks for a picture, image, drawing, logo or texture, use make_image and write a detailed prompt yourself. Make one unless they ask for more. "
@@ -267,6 +268,7 @@ def raise_backend_error(code, detail):
 _N_CTX = {"n": None, "at": 0.0}
 
 
+GITHUB = None  # the GitHub connection (github.py); also off in password mode, so guests never act as you
 HUB = None  # the model finder (hub.py); stays off in password mode, so guests can't download anything
 
 
@@ -330,6 +332,8 @@ def show(p: Path) -> str:
 def run_tool(name: str, args: dict) -> str:
     if name == "make_image" and CFG["image_command"]:
         return make_image(args)
+    if name in ("github_look", "github_get"):
+        return github_read(name, args)
     if name == "list_folder":
         p = safe_path(args.get("path") or ".")
         if not p.is_dir():
@@ -419,6 +423,45 @@ def run_tool(name: str, args: dict) -> str:
         kill_tree(pr["proc"])
         return f"stopped {pr['command']!r}"
     raise ToolError(f"unknown tool {name}")
+
+
+GITHUB_MAX = 60_000  # characters of one answer from GitHub given to the model
+
+
+def need_github():
+    if not GITHUB or not GITHUB.ready():
+        raise ToolError("GitHub isn't connected. The user can connect it with GitHub in the side panel.")
+    return GITHUB
+
+
+def github_read(name: str, args: dict) -> str:
+    gh, run = need_github(), getattr(CUR, "run", None)
+
+    def started(proc):  # so Stop also stops a download
+        if run:
+            run.proc = proc
+            if run.cancelled.is_set():
+                kill_tree(proc)
+    try:
+        text = gh.look(args) if name == "github_look" else gh.get(args.get("repo"), started)["text"]
+    except github.GitHubError as e:
+        raise ToolError(str(e))
+    return text if len(text) <= GITHUB_MAX else text[:GITHUB_MAX] + f"\n[cut here: {len(text) - GITHUB_MAX} more characters]"
+
+
+def github_send(run, name: str, args: dict) -> str:
+    """Save or post something on GitHub. The user always sees exactly what goes out first, also with Turbo on."""
+    gh = need_github()
+    try:
+        plan = gh.plan_save(safe_path(args.get("folder")), args) if name == "github_save" else gh.plan_post(args)
+        try:
+            if not run.approved(name, {"plan": plan.show}, "Sending to GitHub"):
+                raise ToolError("the user declined. Nothing was sent to GitHub")
+            return gh.carry_out(plan)
+        finally:
+            plan.drop()
+    except github.GitHubError as e:
+        raise ToolError(str(e))
 
 
 def read_text_file(p: Path, start=None, count=None) -> str:
@@ -936,7 +979,7 @@ class Run:
                 self.open = False
             return items
 
-    def approved(self, name, args) -> bool:
+    def approved(self, name, args, doing="Running command") -> bool:
         """Ask the page for Allow / Deny and wait for the click."""
         aid = uuid.uuid4().hex
         PENDING[aid] = {"event": threading.Event(), "allow": False}
@@ -944,7 +987,7 @@ class Run:
             self.emit("approve", id=aid, name=name, args=args if isinstance(args, dict) else {})
             for _ in range(APPROVAL_WAIT_LONG if self.detach and not CFG["password"] else APPROVAL_WAIT):
                 if PENDING[aid]["event"].wait(1):
-                    self.emit("status", text="Running command" if PENDING[aid]["allow"] else "")
+                    self.emit("status", text=doing if PENDING[aid]["allow"] else "")
                     return PENDING[aid]["allow"]
                 if self.cancelled.is_set():
                     raise ClientGone()
@@ -1282,10 +1325,11 @@ class Interrupted(Exception):
 
 # What the page says while the model writes a tool call, and while the tool runs.
 WRITING = {"write_file": "Writing", "append_file": "Adding to", "edit_file": "Editing", "update_notes": "Updating its notes",
-           "run_command": "Writing a command", "make_image": "Describing a picture"}
+           "run_command": "Writing a command", "make_image": "Describing a picture", "github_save": "Getting ready to save to GitHub", "github_post": "Writing for GitHub"}
 DOING = {"list_folder": "Looking in", "read_file": "Opening", "search_files": "Searching files", "run_command": "Running",
          "command_output": "Checking a command", "stop_command": "Stopping a command", "write_file": "Saving", "append_file": "Saving",
-         "edit_file": "Saving", "make_image": "Getting ready to make a picture"}
+         "edit_file": "Saving", "make_image": "Getting ready to make a picture",
+         "github_look": "Looking on GitHub", "github_get": "Getting the code from GitHub", "github_save": "Checking what would be sent", "github_post": "Checking what would be sent"}
 
 
 def writing_status(name, raw):
@@ -1468,7 +1512,7 @@ def answer(run, req):
     options = {k: float(req[k]) for k in ("temperature", "top_p") if isinstance(req.get(k), (int, float)) and 0 <= req[k] <= 2}
     own = str(req.get("instructions") or "").strip()[:INSTRUCTIONS_MAX]
     own = f"\n\nThe user's own instructions for you:\n{own}" if own else ""
-    messages = [{"role": "system", "content": system_prompt() + (IMAGE_RULE if CFG["image_command"] else "") + own}] + compact_history(history)
+    messages = [{"role": "system", "content": system_prompt() + (IMAGE_RULE if CFG["image_command"] else "") + (github.RULE if GITHUB and GITHUB.ready() else "") + own}] + compact_history(history)
 
     def inject(items):
         for it in items:
@@ -1582,6 +1626,8 @@ def answer(run, req):
                     if name == "update_notes":
                         result, ok = save_notes(chat_id, args.get("notes")), True
                         emit("notes", text=read_notes(chat_id))
+                    elif name in github.ASKS:
+                        result, ok = github_send(run, name, args), True
                     else:
                         (result, change), ok = run_tracked(name, args), True
                 except ToolError as e:
@@ -1778,6 +1824,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(HUB.search(get("q"), get("sort"), get("format")))
             except hub.HubError as e:
                 return self._json({"error": str(e)})
+        if url.path in ("/api/github", "/api/github/repos", "/api/github/folders"):
+            if not GITHUB:
+                return self._json({"error": "GitHub is off here."}, 403)
+            try:
+                if url.path.endswith("repos"):
+                    return self._json({"repos": GITHUB.repos((query.get("q") or [""])[0])})
+                return self._json({"folders": GITHUB.copies()} if url.path.endswith("folders") else GITHUB.status())
+            except github.GitHubError as e:
+                return self._json({"error": str(e)})
         if self.path == "/api/info":
             try:
                 models, ready, error = list_models(), True, ""
@@ -1787,7 +1842,7 @@ class Handler(BaseHTTPRequestHandler):
                                "backend": "" if CFG["password"] else CFG["base_url"],
                                "models": models, "default_model": CFG["model"] or (models[0] if models else ""),
                                "model_ready": ready, "error": error, "api": API, "context": context_size() if ready else None, "commands": CFG["commands"],
-                               "voice": voice_possible(), "hub": bool(HUB), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"],
+                               "voice": voice_possible(), "hub": bool(HUB), "github": bool(GITHUB), "shared": bool(CFG["password"]), "logged": bool(CFG["chat_log"]), "full_access": CFG["full_access"],
                                "max_upload": min(CFG["max_upload"], SHARED_MAX_UPLOAD) if CFG["password"] else CFG["max_upload"]})
         rel = self.path.split("?")[0].lstrip("/") or "index.html"
         f = (DIST / rel).resolve()
@@ -1871,6 +1926,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(e)})
             except Exception:
                 return self._json({"error": "bad request"}, 400)
+        if self.path == "/api/github":
+            return self._github()
         if self.path == "/api/switch":
             try:
                 if not SWITCH:
@@ -1900,6 +1957,36 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, "text/plain", b"bad request")
         self._follow(run)
+
+    def _github(self):
+        """{"do": "connect" | "cancel" | "disconnect"}, {"do": "get", "repo"}, {"do": "latest", "folder"},
+        {"do": "plan", "folder", "message", ...} and then {"do": "send" | "drop", "id"}."""
+        if not GITHUB:
+            return self._json({"error": "GitHub is off here."}, 403)
+        try:
+            req = json.loads(self.rfile.read(min(65536, int(self.headers.get("Content-Length", 0)))))
+            do = req["do"]
+            if do in ("connect", "cancel", "disconnect"):
+                getattr(GITHUB, do)()
+                return self._json(GITHUB.status())
+            if do == "get":
+                return self._json(GITHUB.get(req["repo"]))
+            if do == "latest":
+                return self._json({"text": GITHUB.latest(safe_path(req["folder"]))})
+            if do == "plan":
+                return self._json({"plan": GITHUB.keep(GITHUB.plan_save(safe_path(req["folder"]), req))})
+            if do == "send":
+                return self._json({"text": GITHUB.send(str(req["id"]))})
+            if do == "drop":
+                GITHUB.forget(str(req["id"]))
+                return self._json({"ok": True})
+            raise ValueError
+        except (github.GitHubError, ToolError) as e:
+            return self._json({"error": str(e)})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return self._json({"error": "bad request"}, 400)
+        except OSError as e:
+            return self._json({"error": f"That didn't work ({e.strerror})."})
 
     def _follow(self, run):
         """Send a reply's events to the page: everything so far, then live."""
@@ -2063,7 +2150,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global HUB, SWITCH
+    global GITHUB, HUB, SWITCH
     env = os.environ.get
     ap = argparse.ArgumentParser(description="Local chat UI with file tools for any OpenAI-compatible model server.")
     ap.add_argument("--backend", default=env("OMC_BACKEND", CFG["base_url"]),
@@ -2115,6 +2202,7 @@ def main():
         SWITCH = Switcher(program)
     if not CFG["password"]:
         HUB = hub.Hub(Path(a.models_dir).expanduser().resolve(), engine_name)
+        GITHUB = github.GitHub(CFG["workspace"])
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so background commands get stopped
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"Open Model Chat: http://127.0.0.1:{a.port}\n  backend:   {CFG['base_url']}\n  workspace: {CFG['workspace']}"

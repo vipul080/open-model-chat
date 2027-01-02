@@ -217,7 +217,7 @@ function handle(s, ev) {
   else if (ev.type === "message") { s.live = { reasoning: "", content: "" }; add({ ...ev.message, _reasoning: ev.reasoning, _usage: ev.usage }); }
   else if (ev.type === "tool") { s.live = { reasoning: "", content: "" }; add({ ...ev.message, _name: ev.name, _args: ev.args, _ok: ev.ok, ...(ev.change ? { _change: ev.change } : {}) }); }
   else if (ev.type === "error") add({ role: "error", content: ev.text });
-  else if (ev.type === "approve") { s.live = { reasoning: "", content: "", approval: ev }; changed(); ping(s, "wants to run a command"); }
+  else if (ev.type === "approve") { s.live = { reasoning: "", content: "", approval: ev }; changed(); ping(s, ev.args?.plan ? "wants to send something to GitHub" : "wants to run a command"); }
   else if (ev.type === "injected") {
     const p = s.pending.find((x) => x.id === ev.id);
     s.pending = s.pending.filter((x) => x.id !== ev.id);
@@ -261,7 +261,7 @@ export async function steer(s, item) {
 export function decide(s, allow, always) {
   const id = s.live?.approval?.id; if (!id) return;
   if (always) setPrefs({ autoRun: true });
-  s.live = { ...s.live, approval: null, status: allow ? "Running command" : "" }; changed();
+  s.live = { ...s.live, approval: null, status: allow ? (s.live.approval.args?.plan ? "Sending to GitHub" : "Running command") : "" }; changed();
   post("/api/approve", { id, allow }).catch(() => {});
 }
 

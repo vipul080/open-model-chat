@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Download, FileText, Loader2, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Trash2, Upload } from "lucide-react";
+import { Download, FileText, Github, Loader2, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Trash2, Upload } from "lucide-react";
 import { S, newChat, openChat, patchChat, removeChat, rename } from "./store.js";
 import * as db from "./db.js";
 import { findIn, shown, splitThink } from "./history.js";
@@ -17,7 +17,7 @@ function groupOf(t) {
   return new Date(t).toLocaleDateString(undefined, { month: "long", year: "numeric" });
 }
 
-export function Sidebar({ chats, active, info, onClose, onSearch, onSettings, onModels, onImport, after }) {
+export function Sidebar({ chats, active, info, onClose, onSearch, onSettings, onModels, onGitHub, onImport, after }) {
   const hub = useHub(), jobs = hub.jobs.filter(loading), size = jobs.reduce((n, j) => n + j.size, 0), got = jobs.reduce((n, j) => n + j.got, 0);
   useEffect(() => { if (info.hub) refresh(); }, [info.hub]);
   const groups = useMemo(() => {
@@ -52,6 +52,7 @@ export function Sidebar({ chats, active, info, onClose, onSearch, onSettings, on
           onChange={(e) => { const f = [...e.target.files]; e.target.value = ""; if (f.length) onImport(f); }} />
         <button onClick={() => pick.current?.click()} title="Open chats saved with Export" className={row}><Upload size={15} /> Import chats</button>
         {info.hub && <button onClick={onModels} title="Find models and download them" className={row}><Download size={15} /> Get models {size > 0 && <span className="ml-auto text-xs text-accent-600 dark:text-accent-400">{Math.floor((100 * got) / size)}%</span>}</button>}
+        {info.github && <button onClick={onGitHub} title="Open your GitHub projects here, and save work back" className={row}><Github size={15} /> GitHub</button>}
         <button onClick={onSettings} className={row}><Settings size={15} /> Settings</button>
         <div className="flex items-center gap-1.5 px-2.5 pt-1.5 text-xs text-zinc-500" title={info.error || info.backend}>
           <span className={`h-1.5 w-1.5 rounded-full ${info.model_ready ? "bg-emerald-500" : info.model_ready === false ? "bg-amber-500" : "bg-rose-500"}`} />
