@@ -869,7 +869,17 @@ def compact_history(history: list) -> list:
     return out
 
 
-CTX_FULL_RE = re.compile(r"request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)")
+# How model servers say that a chat is too long, each in its own words. need: what it takes, have: what fits.
+CTX_FULL = [re.compile(r) for r in (
+    r"request \((?P<need>\d+) tokens\) exceeds the available context size \((?P<have>\d+) tokens\)",  # llama.cpp
+    r"(?P<need>\d+) tokens > (?P<have>\d+) (?:maximum input )?tokens",  # Splash
+    r"maximum context length is (?P<have>\d+) tokens.{0,80}?(?P<need>\d+) (?:input )?tokens")]  # vLLM and others
+
+
+def context_full(error: str):
+    """(tokens the chat takes, tokens that fit) if that is what the server's error says, else None."""
+    m = next((m for m in (r.search(error) for r in CTX_FULL) if m), None)
+    return (int(m["need"]), int(m["have"])) if m else None
 
 
 APP_NOTE = "[Automatic"  # user-role messages written by this app, not by the user, start with this
@@ -1735,11 +1745,11 @@ def answer(run, req):
                     "short. For long files use write_file for the first ~150 lines, then append_file for the rest."})
                 continue
             except RuntimeError as e:
-                full = CTX_FULL_RE.search(str(e))
+                full = context_full(str(e))
                 if not full or ctx_fixes >= 3:
                     raise
                 ctx_fixes += 1
-                if fit_to_context(messages, int(full.group(1)), int(full.group(2))) < 0:
+                if fit_to_context(messages, *full) < 0:
                     emit("error", text="Even the newest message is too big for the model's memory. "
                          "Start a New chat, or ask for smaller pieces of work.")
                     break

@@ -49,7 +49,7 @@ def free_port():
 
 class Pretend(http.server.BaseHTTPRequestHandler):
     """A model server that does what the message says: {"tool": name, ...arguments}."""
-    sees, got = False, {}
+    sees, got, full = False, {}, ""
 
     def log_message(self, *a):
         pass
@@ -67,6 +67,14 @@ class Pretend(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         Pretend.got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         last = Pretend.got["messages"][-1]
+        size = len(json.dumps(Pretend.got["messages"])) // 4
+        if self.full and size > 9000:  # the chat is too long for this server
+            body = json.dumps({"error": {"message": self.full.format(need=size, have=9000)}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         d = {"content": "Done."}
         if last["role"] == "user" and isinstance(last["content"], str) and last["content"].startswith("{"):
             c = json.loads(last["content"])
@@ -116,9 +124,9 @@ def call(path, body=None, **headers):
         slowest = max(slowest, (round(time.time() - t, 1), path))
 
 
-def chat(message, allow=True, turbo=True, model="", limit=300, pictures=(), **more):
+def chat(message, allow=True, turbo=True, model="", limit=300, pictures=(), before=(), **more):
     """Everything that happened in one reply."""
-    body = {"messages": [{"role": "user", "content": message if isinstance(message, str) else json.dumps(message), **({"pictures": pictures} if pictures else {})}], "auto_run": turbo, "run_id": os.urandom(8).hex(), "model": model, **more}
+    body = {"messages": [*before, {"role": "user", "content": message if isinstance(message, str) else json.dumps(message), **({"pictures": pictures} if pictures else {})}], "auto_run": turbo, "run_id": os.urandom(8).hex(), "model": model, **more}
     req, out, end = urllib.request.Request(f"http://127.0.0.1:{port}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"}), [], time.time() + limit
     with urllib.request.urlopen(req, timeout=limit) as r:
         for line in r:
@@ -189,6 +197,15 @@ try:
     check("told how pictures work", "look_at_picture only for" in Pretend.got["messages"][0]["content"])
     chat("hi", tools=False)
     check("tools off: none offered, none mentioned", "tools" not in Pretend.got and "read_file" not in json.dumps(Pretend.got), Pretend.got["messages"][0])
+    for name, words in (("llama.cpp", "request ({need} tokens) exceeds the available context size ({have} tokens), try increasing it"),
+                        ("Splash", "prompt exceeds the context window: {need} tokens > {have} maximum input tokens"),
+                        ("vLLM", "This model's maximum context length is {have} tokens. However, you requested {need} tokens in the messages.")):
+        Pretend.full = words
+        old = [{"role": r, "content": f"{r} {n} " + "word " * 300} for n in range(40) for r in ("user", "assistant")]
+        out = chat("and now?", before=old)
+        said = [e for e in out if e["type"] == "message"]
+        check(f"a chat too long for {name} goes on", said and not any(e["type"] == "error" for e in out) and Pretend.got["messages"][-1]["content"] == "and now?" and len(Pretend.got["messages"]) < 60, out[-3:])
+    Pretend.full = ""
     check("only pictures", "PNG, JPEG or GIF" in tool({"tool": "look_at_picture", "path": "sub dir/héllo.txt"}))
     chat("and these?", pictures=[copy, "../app.log", "sub dir/héllo.txt"])
     check("attached pictures are shown, and nothing else", shown() == 1, Pretend.got["messages"][-1:])
